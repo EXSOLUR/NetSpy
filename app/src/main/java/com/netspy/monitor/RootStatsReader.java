@@ -44,7 +44,7 @@ public class RootStatsReader {
     }
 
     public synchronized Map<Integer, UidBytes> readStats() {
-        Map<Integer, UidBytes> result = new HashMap<>();
+        Map<Integer, UidBytes> appMap = new HashMap<>();
         if (suProcess == null || stdin == null || stdout == null) {
             if (!open()) {
                 return null;
@@ -54,7 +54,7 @@ public class RootStatsReader {
             stdin.writeBytes("dumpsys netstats; echo " + END_MARKER + "\n");
             stdin.flush();
 
-            boolean inMap = false;
+            boolean inAppMap = false;
             boolean seenData = false;
             String line;
             while ((line = stdout.readLine()) != null) {
@@ -62,9 +62,9 @@ public class RootStatsReader {
                     break;
                 }
                 String trimmed = line.trim();
-                if (!inMap) {
+                if (!inAppMap) {
                     if (trimmed.equals("mAppUidStatsMap:")) {
-                        inMap = true;
+                        inAppMap = true;
                         seenData = false;
                     }
                     continue;
@@ -72,7 +72,7 @@ public class RootStatsReader {
 
                 if (trimmed.isEmpty()) {
                     if (seenData) {
-                        inMap = false;
+                        inAppMap = false;
                     }
                     continue;
                 }
@@ -82,20 +82,25 @@ public class RootStatsReader {
                 }
 
                 String[] parts = trimmed.split("\\s+");
-                if (parts.length == 5 && isDigits(parts[0])) {
+                if (parts.length >= 5 && isDigits(parts[0])) {
                     try {
                         int uid = Integer.parseInt(parts[0]);
                         long rx = Long.parseLong(parts[1]);
                         long tx = Long.parseLong(parts[3]);
-                        result.put(uid, new UidBytes(rx, tx));
+                        UidBytes existing = appMap.get(uid);
+                        if (existing != null) {
+                            appMap.put(uid, new UidBytes(Math.max(existing.rx, rx), Math.max(existing.tx, tx)));
+                        } else {
+                            appMap.put(uid, new UidBytes(rx, tx));
+                        }
                         seenData = true;
                     } catch (NumberFormatException ignored) {
                     }
                 } else if (seenData) {
-                    inMap = false;
+                    inAppMap = false;
                 }
             }
-            return result;
+            return appMap;
         } catch (Exception e) {
             close();
             return null;
