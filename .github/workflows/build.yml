@@ -1,9 +1,12 @@
-name: Build NetSpy APK
+name: Build NetSpy
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,17 +27,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Fixed-Signed Debug APK
-        run: gradle assembleDebug
+      - name: Build Release APK
+        run: gradle assembleRelease
 
-      - name: Rename APK with Version
+      - name: Prepare Versioned APK
         run: |
           VER=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
           echo "APP_VER=$VER" >> $GITHUB_ENV
-          cp app/build/outputs/apk/debug/app-debug.apk "NetSpy-v${VER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "NetSpy-v${VER}.apk"
 
-      - name: Upload APK
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetSpy-v${{ env.APP_VER }}-APK
+          name: NetSpy-v${{ env.APP_VER }}
           path: NetSpy-v*.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VER }}
+          name: NetSpy-v${{ env.APP_VER }}
+          files: NetSpy-v*.apk
