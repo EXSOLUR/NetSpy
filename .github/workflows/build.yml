@@ -16,6 +16,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Extract Latest Project ZIP
+        run: |
+          LATEST_ZIP=$(ls -v NetSpy_*.zip 2>/dev/null | tail -n 1)
+          if [ -n "$LATEST_ZIP" ]; then
+            echo "Acilan ZIP: $LATEST_ZIP"
+            rm -rf app/src
+            unzip -o "$LATEST_ZIP" -x ".github/*" "app/netspy.keystore"
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
