@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class NetworkCategory {
+    public static final String TOTAL = "TOTAL";
     public static final String MOBILE = "MOBILE";
     public static final String WIFI = "WIFI";
     public static final String VPN = "VPN";
@@ -24,6 +25,7 @@ public class NetworkCategory {
 
     public static String label(String cat) {
         switch (cat) {
+            case TOTAL: return "Toplam (Tüm Ağlar)";
             case MOBILE: return "Mobil Veri";
             case WIFI: return "Wi-Fi";
             case VPN: return "VPN (Toplam)";
@@ -38,10 +40,16 @@ public class NetworkCategory {
     public static class ActiveState {
         public final List<String> categories;
         public final String displayLabel;
+        public final boolean hasVpn;
+        public final boolean hasWifi;
+        public final boolean hasMobile;
 
-        public ActiveState(List<String> categories, String displayLabel) {
+        public ActiveState(List<String> categories, String displayLabel, boolean hasVpn, boolean hasWifi, boolean hasMobile) {
             this.categories = categories;
             this.displayLabel = displayLabel;
+            this.hasVpn = hasVpn;
+            this.hasWifi = hasWifi;
+            this.hasMobile = hasMobile;
         }
     }
 
@@ -49,7 +57,7 @@ public class NetworkCategory {
         ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
         List<String> cats = new ArrayList<>();
         if (cm == null) {
-            return new ActiveState(cats, "Bağlantı Yok");
+            return new ActiveState(cats, "Bağlantı Yok", false, false, false);
         }
 
         boolean hasVpn = false;
@@ -120,10 +128,14 @@ public class NetworkCategory {
             else label.append("VPN");
         }
 
+        if (!cats.isEmpty()) {
+            cats.add(TOTAL);
+        }
+
         if (label.length() == 0) {
             label.append("Bağlantı Yok");
         }
 
-        return new ActiveState(cats, label.toString());
+        return new ActiveState(cats, label.toString(), hasVpn, hasWifi, hasMobile);
     }
 }

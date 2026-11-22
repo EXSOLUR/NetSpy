@@ -6,9 +6,12 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.TrafficStats;
 import android.os.Build;
@@ -21,11 +24,15 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -36,9 +43,11 @@ public class MonitorService extends Service {
     public static final String ACTION_STOP = "com.netspy.STOP";
     public static final String ACTION_TOGGLE_OVERLAY = "com.netspy.TOGGLE_OVERLAY";
     public static final String ACTION_REFRESH_SETTINGS = "com.netspy.REFRESH_SETTINGS";
+    public static final String ACTION_SHOW_POPUP_OVERLAY = "com.netspy.SHOW_POPUP_OVERLAY";
+    public static final String ACTION_RUN_DIAG = "com.netspy.RUN_DIAG";
 
-    private static final String CHANNEL_ID = "netspy_v2_channel";
-    private static final int NOTIF_ID = 2001;
+    private static final String CHANNEL_ID = "netspy_v3_channel";
+    private static final int NOTIF_ID = 3001;
 
     public static volatile boolean isRunning = false;
     public static volatile boolean overlayEnabled = false;
@@ -97,6 +106,7 @@ public class MonitorService extends Service {
     private long prevTotalRx = -1;
     private long prevTotalTx = -1;
     private long prevTimestamp = 0;
+    private int tickCounter = 0;
 
     private Thread workerThread;
     private volatile boolean keepWorking = false;
@@ -105,8 +115,17 @@ public class MonitorService extends Service {
     private Handler mainHandler;
     private NotificationManager notifManager;
     private WindowManager windowManager;
+
+    // Small speed overlay
     private TextView overlayView;
     private WindowManager.LayoutParams overlayParams;
+
+    // Floating minimal popup overlay (does NOT trigger PiP on YouTube!)
+    private View popupOverlayRoot;
+    private TextView popupTvSpeed;
+    private TextView popupTvNet;
+    private TextView popupTvToday;
+    private LinearLayout popupAppsBox;
 
     @Override
     public void onCreate() {
@@ -115,6 +134,7 @@ public class MonitorService extends Service {
         notifManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createChannel();
+        DebugLog.add("SVC", "MonitorService olusturuldu (v3.0)");
     }
 
     @Override
@@ -122,9 +142,26 @@ public class MonitorService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
 
         if (ACTION_STOP.equals(action)) {
+            DebugLog.add("SVC", "Servis durduruldu");
             stopMonitoring();
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        if (ACTION_SHOW_POPUP_OVERLAY.equals(action)) {
+            if (Settings.canDrawOverlays(this)) {
+                mainHandler.post(this::togglePopupOverlay);
+            } else {
+                Intent fallback = new Intent(this, PopupActivity.class);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_RUN_DIAG.equals(action)) {
+            new Thread(this::collectDiagnostics).start();
+            return START_STICKY;
         }
 
         if (ACTION_TOGGLE_OVERLAY.equals(action)) {
@@ -144,7 +181,8 @@ public class MonitorService extends Service {
         if (ACTION_REFRESH_SETTINGS.equals(action)) {
             applyOverlayStyle();
             if (isRunning) {
-                // Restart worker cleanly if root mode changed
+                DebugLog.add("SVC", "Ayarlar yenilendi (Root=" + Prefs.isRootMode(this)
+                        + ", Interval=" + Prefs.getIntervalSec(this) + "s)");
                 stopWorkerOnly();
                 startWorkerOnly();
             }
@@ -158,6 +196,44 @@ public class MonitorService extends Service {
             }
         }
         return START_STICKY;
+    }
+
+    private void collectDiagnostics() {
+        DebugLog.add("DIAG", "--- TESHIS BASLADI ---");
+        NetworkCategory.ActiveState ns = NetworkCategory.detect(this);
+        DebugLog.add("DIAG", "Ag: " + ns.displayLabel + " | cats=" + ns.categories
+                + " | vpn=" + ns.hasVpn + " wifi=" + ns.hasWifi + " mob=" + ns.hasMobile);
+        DebugLog.add("DIAG", "RootMod=" + Prefs.isRootMode(this) + " rootActive=" + rootActive
+                + " usagePerm=" + UsageStatsHelper.hasUsagePermission(this)
+                + " overlayPerm=" + Settings.canDrawOverlays(this));
+        DebugLog.add("DIAG", "eBPF sayilar: mAppUidStatsMap=" + RootStatsReader.lastAppMapCount
+                + " mStatsMapA/B=" + RootStatsReader.lastStatsABCount
+                + " okumaSuresi=" + RootStatsReader.lastReadDurationMs + "ms");
+
+        // Check YouTube UID
+        try {
+            PackageManager pm = getPackageManager();
+            String[] ytPkgs = {"com.google.android.youtube", "app.revanced.android.youtube", "app.rvx.android.youtube"};
+            for (String p : ytPkgs) {
+                try {
+                    ApplicationInfo ai = pm.getApplicationInfo(p, 0);
+                    long tRx = TrafficStats.getUidRxBytes(ai.uid);
+                    long tTx = TrafficStats.getUidTxBytes(ai.uid);
+                    DebugLog.add("DIAG", "Bulunan YT: " + p + " uid=" + ai.uid
+                            + " TrafficStats(rx=" + tRx + ", tx=" + tTx + ")");
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+
+        RootStatsReader diagReader = new RootStatsReader();
+        String raw = diagReader.runRawDiagnostic();
+        diagReader.close();
+        for (String line : raw.split("\n")) {
+            if (!line.trim().isEmpty()) {
+                DebugLog.add("RAW", line.trim());
+            }
+        }
+        DebugLog.add("DIAG", "--- TESHIS BITTI ---");
     }
 
     private void startMonitoring() {
@@ -177,7 +253,8 @@ public class MonitorService extends Service {
         prevTotalRx = -1;
         prevTotalTx = -1;
         prevTimestamp = 0;
-        workerThread = new Thread(this::monitorLoop, "NetSpyWorkerV2");
+        tickCounter = 0;
+        workerThread = new Thread(this::monitorLoop, "NetSpyWorkerV3");
         workerThread.start();
     }
 
@@ -198,6 +275,7 @@ public class MonitorService extends Service {
         isRunning = false;
         rootActive = false;
         hideOverlay();
+        hidePopupOverlay();
         stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
@@ -218,6 +296,7 @@ public class MonitorService extends Service {
         } else {
             statusMessage = "Root'suz Mod";
         }
+        DebugLog.add("LOOP", "Dongu basladi: " + statusMessage);
 
         TrafficDbHelper db = TrafficDbHelper.get(this);
 
@@ -232,10 +311,8 @@ public class MonitorService extends Service {
             long deltaTotalTx = 0;
             List<AppTraffic> activeApps = new ArrayList<>();
 
-            // Always read TrafficStats for accurate total speed (works rootless & catches VPN/all traffic)
             long sysRx = TrafficStats.getTotalRxBytes();
             long sysTx = TrafficStats.getTotalTxBytes();
-
             double dtSec = prevTimestamp > 0 ? Math.max(0.25, (now - prevTimestamp) / 1000.0) : 1.0;
 
             if (prevTotalRx >= 0 && sysRx >= prevTotalRx && sysTx >= prevTotalTx) {
@@ -247,7 +324,6 @@ public class MonitorService extends Service {
             prevTotalRx = sysRx;
             prevTotalTx = sysTx;
 
-            // If Root is active, also read per-app eBPF counters
             if (rootActive && reader != null) {
                 Map<Integer, RootStatsReader.UidBytes> current = reader.readStats();
                 if (current != null && prevRootStats != null && prevTimestamp > 0) {
@@ -278,12 +354,25 @@ public class MonitorService extends Service {
                         }
                     });
 
-                    // If TrafficStats returned 0/unsupported but eBPF caught traffic, use eBPF sum
                     if (deltaTotalRx == 0 && deltaTotalTx == 0 && (sumAppRx > 0 || sumAppTx > 0)) {
                         deltaTotalRx = sumAppRx;
                         deltaTotalTx = sumAppTx;
                         totalRxSpeed = Math.round(sumAppRx / dtSec);
                         totalTxSpeed = Math.round(sumAppTx / dtSec);
+                    }
+
+                    // Periodic diagnostic log every 15 ticks
+                    tickCounter++;
+                    if (tickCounter == 2 || tickCounter % 15 == 0) {
+                        String topInfo = activeApps.isEmpty() ? "yok"
+                                : activeApps.get(0).name + "(" + FormatUtils.formatSpeed(activeApps.get(0).totalSpeed) + ")";
+                        DebugLog.add("TICK", "Ag=" + netState.displayLabel
+                                + " Top=" + topInfo
+                                + " AktifUyg=" + activeApps.size()
+                                + " SysTot=" + FormatUtils.formatSpeed(totalRxSpeed + totalTxSpeed)
+                                + " AppSum=" + FormatUtils.formatSpeed(Math.round((sumAppRx + sumAppTx) / dtSec))
+                                + " eBPF=" + RootStatsReader.lastAppMapCount + "/" + RootStatsReader.lastStatsABCount
+                                + " (" + RootStatsReader.lastReadDurationMs + "ms)");
                     }
                 }
                 if (current != null) {
@@ -292,7 +381,6 @@ public class MonitorService extends Service {
             }
 
             if (prevTimestamp > 0) {
-                // Save to SQLite (aggregated per minute, zero log bloat)
                 if (deltaTotalRx > 0 || deltaTotalTx > 0) {
                     db.recordNetwork(now, netState.categories, deltaTotalRx, deltaTotalTx);
                 }
@@ -300,7 +388,6 @@ public class MonitorService extends Service {
                     db.recordApps(now, netState.categories, activeApps);
                 }
 
-                // Keep 60-sample second ring
                 synchronized (secondRing) {
                     secondRing.addFirst(new SecondSample(now, deltaTotalRx, deltaTotalTx, netState.displayLabel));
                     while (secondRing.size() > 60) {
@@ -360,12 +447,233 @@ public class MonitorService extends Service {
             overlayView.setText(txt);
         }
 
+        if (popupOverlayRoot != null) {
+            refreshPopupOverlayData(rx, tx, netLabel, isRoot);
+        }
+
         if (mainListener != null) {
             mainListener.onLiveUpdate(rx, tx, netLabel, isRoot, activeApps);
         }
         if (popupListener != null) {
             popupListener.onLiveUpdate(rx, tx, netLabel, isRoot, activeApps);
         }
+    }
+
+    // --- TRUE OVERLAY MINIMAL POPUP (No PiP trigger on YouTube!) ---
+    private void togglePopupOverlay() {
+        if (popupOverlayRoot != null) {
+            hidePopupOverlay();
+            return;
+        }
+        showPopupOverlay();
+    }
+
+    private void showPopupOverlay() {
+        if (!Settings.canDrawOverlays(this)) return;
+        if (popupOverlayRoot != null) return;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(34, 28, 34, 26);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF2111622);
+        bg.setCornerRadius(28f);
+        bg.setStroke(2, 0xFF38BDF8);
+        card.setBackground(bg);
+
+        TextView header = new TextView(this);
+        header.setText("NetSpy — Anlık Özet");
+        header.setTextColor(Color.parseColor("#94A3B8"));
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        header.setTypeface(null, Typeface.BOLD);
+        card.addView(header);
+
+        popupTvSpeed = new TextView(this);
+        popupTvSpeed.setTextColor(Color.parseColor("#4ADE80"));
+        popupTvSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        popupTvSpeed.setTypeface(null, Typeface.BOLD);
+        popupTvSpeed.setPadding(0, 8, 0, 4);
+        card.addView(popupTvSpeed);
+
+        popupTvNet = new TextView(this);
+        popupTvNet.setTextColor(Color.parseColor("#38BDF8"));
+        popupTvNet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        popupTvNet.setPadding(0, 0, 0, 10);
+        card.addView(popupTvNet);
+
+        popupTvToday = new TextView(this);
+        popupTvToday.setTextColor(Color.parseColor("#E2E8F0"));
+        popupTvToday.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        popupTvToday.setPadding(0, 0, 0, 14);
+        card.addView(popupTvToday);
+
+        TextView appsTitle = new TextView(this);
+        appsTitle.setText("BUGÜN EN ÇOK HARCAYANLAR");
+        appsTitle.setTextColor(Color.parseColor("#94A3B8"));
+        appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        appsTitle.setTypeface(null, Typeface.BOLD);
+        appsTitle.setPadding(0, 0, 0, 6);
+        card.addView(appsTitle);
+
+        popupAppsBox = new LinearLayout(this);
+        popupAppsBox.setOrientation(LinearLayout.VERTICAL);
+        card.addView(popupAppsBox);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, 18, 0, 0);
+
+        Button btnFull = makeOverlayBtn("Tam Uygulama", "#2563EB");
+        btnFull.setOnClickListener(v -> {
+            hidePopupOverlay();
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+        });
+
+        Button btnClose = makeOverlayBtn("Kapat", "#334155");
+        btnClose.setOnClickListener(v -> hidePopupOverlay());
+
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.setMargins(0, 0, 12, 0);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        btnRow.addView(btnFull, lp1);
+        btnRow.addView(btnClose, lp2);
+        card.addView(btnRow);
+
+        int widthPx = (int) (getResources().getDisplayMetrics().widthPixels * 0.88);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                widthPx,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                PixelFormat.TRANSLUCENT
+        );
+        params.gravity = Gravity.CENTER;
+
+        card.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                hidePopupOverlay();
+                return true;
+            }
+            return false;
+        });
+
+        popupOverlayRoot = card;
+        windowManager.addView(popupOverlayRoot, params);
+        refreshPopupOverlayData(lastTotalRxSpeed, lastTotalTxSpeed, currentNetLabel, rootActive);
+    }
+
+    private Button makeOverlayBtn(String text, String hex) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.WHITE);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(hex));
+        gd.setCornerRadius(14f);
+        b.setBackground(gd);
+        return b;
+    }
+
+    private void refreshPopupOverlayData(long rx, long tx, String netLabel, boolean isRoot) {
+        if (popupOverlayRoot == null) return;
+        popupTvSpeed.setText("↓ " + FormatUtils.formatSpeed(rx) + "   ↑ " + FormatUtils.formatSpeed(tx));
+        popupTvNet.setText("Aktif Ağ: " + netLabel + (isRoot ? " (Root)" : " (Root'suz)"));
+
+        long now = System.currentTimeMillis();
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        long startToday = cal.getTimeInMillis();
+
+        TrafficDbHelper db = TrafficDbHelper.get(this);
+        TrafficDbHelper.BytesPair dbTot = db.queryDeviceTotal(startToday, now);
+        TrafficDbHelper.BytesPair sysTot = UsageStatsHelper.querySystemDeviceTotal(this, startToday, now, "ALL");
+        long totBytes = Math.max(dbTot.total(), sysTot.total());
+        popupTvToday.setText("Bugün Cihaz Toplamı: " + FormatUtils.formatBytes(totBytes));
+
+        popupAppsBox.removeAllViews();
+        List<TrafficDbHelper.AppSummary> merged = mergeAppSummaries(
+                db.queryAppTotals(startToday, now, "ALL"),
+                UsageStatsHelper.querySystemAppUsage(this, startToday, now, "ALL")
+        );
+
+        int max = Math.min(5, merged.size());
+        if (max == 0) {
+            TextView tv = new TextView(this);
+            tv.setText("Henüz kayıt yok");
+            tv.setTextColor(Color.parseColor("#64748B"));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            popupAppsBox.addView(tv);
+        } else {
+            for (int i = 0; i < max; i++) {
+                TrafficDbHelper.AppSummary a = merged.get(i);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(0, 5, 0, 5);
+
+                TextView l = new TextView(this);
+                l.setText(a.appName);
+                l.setTextColor(Color.WHITE);
+                l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                row.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView r = new TextView(this);
+                r.setText(FormatUtils.formatBytes(a.total()));
+                r.setTextColor(Color.parseColor("#60A5FA"));
+                r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                row.addView(r);
+                popupAppsBox.addView(row);
+            }
+        }
+    }
+
+    private void hidePopupOverlay() {
+        if (popupOverlayRoot != null) {
+            try {
+                windowManager.removeView(popupOverlayRoot);
+            } catch (Exception ignored) {}
+            popupOverlayRoot = null;
+        }
+    }
+
+    public static List<TrafficDbHelper.AppSummary> mergeAppSummaries(
+            List<TrafficDbHelper.AppSummary> dbList,
+            List<TrafficDbHelper.AppSummary> sysList) {
+        Map<Integer, TrafficDbHelper.AppSummary> map = new HashMap<>();
+        if (sysList != null) {
+            for (TrafficDbHelper.AppSummary s : sysList) {
+                map.put(s.uid, s);
+            }
+        }
+        if (dbList != null) {
+            for (TrafficDbHelper.AppSummary d : dbList) {
+                TrafficDbHelper.AppSummary ex = map.get(d.uid);
+                if (ex == null) {
+                    map.put(d.uid, d);
+                } else {
+                    map.put(d.uid, new TrafficDbHelper.AppSummary(
+                            d.uid,
+                            d.appName,
+                            Math.max(ex.rx, d.rx),
+                            Math.max(ex.tx, d.tx),
+                            Math.max(ex.lastSeen, d.lastSeen)
+                    ));
+                }
+            }
+        }
+        List<TrafficDbHelper.AppSummary> merged = new ArrayList<>(map.values());
+        Collections.sort(merged, new Comparator<TrafficDbHelper.AppSummary>() {
+            @Override
+            public int compare(TrafficDbHelper.AppSummary a, TrafficDbHelper.AppSummary b) {
+                return Long.compare(b.total(), a.total());
+            }
+        });
+        return merged;
     }
 
     private String resolveUidName(int uid) {
@@ -475,11 +783,19 @@ public class MonitorService extends Service {
     }
 
     private Notification buildNotification(String title, String content) {
-        Class<?> target = Prefs.isNotifOpensPopup(this) ? PopupActivity.class : MainActivity.class;
-        Intent openIntent = new Intent(this, target);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent pi;
+        if (Prefs.isNotifOpensPopup(this) && Settings.canDrawOverlays(this)) {
+            Intent svcIntent = new Intent(this, MonitorService.class);
+            svcIntent.setAction(ACTION_SHOW_POPUP_OVERLAY);
+            pi = PendingIntent.getService(this, 10, svcIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        } else {
+            Class<?> target = Prefs.isNotifOpensPopup(this) ? PopupActivity.class : MainActivity.class;
+            Intent openIntent = new Intent(this, target);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            pi = PendingIntent.getActivity(this, 0, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
 
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_speed)

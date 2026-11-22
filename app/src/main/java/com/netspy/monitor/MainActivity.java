@@ -3,6 +3,9 @@ package com.netspy.monitor;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -37,7 +40,8 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     private static final int TAB_LIVE = 0;
     private static final int TAB_PANEL = 1;
     private static final int TAB_APPS = 2;
-    private static final int TAB_SETTINGS = 3;
+    private static final int TAB_LOG = 3;
+    private static final int TAB_SETTINGS = 4;
 
     private static final int RANGE_SEC = 0;
     private static final int RANGE_MIN = 1;
@@ -61,8 +65,16 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     private TextView tvStatus;
     private Button btnStartStop;
     private Button btnOverlay;
-    private Button[] tabButtons = new Button[4];
-    private LinearLayout bodyContainer;
+    private final Button[] tabButtons = new Button[5];
+
+    // Persistent filter bars (NEVER rebuilt on click or 1s refresh -> zero scroll jump!)
+    private HorizontalScrollView rangeScrollBar;
+    private final Button[] rangeChips = new Button[RANGE_LABELS.length];
+    private HorizontalScrollView categoryScrollBar;
+    private final Map<String, Button> categoryChips = new HashMap<>();
+
+    private ScrollView mainScroll;
+    private LinearLayout contentContainer;
 
     private final Map<Integer, MonitorService.AppTraffic> liveAppMap = new HashMap<>();
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
@@ -72,7 +84,8 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         super.onCreate(savedInstanceState);
         requestNotifPermission();
         buildRootUi();
-        renderCurrentTab();
+        updateFilterBarVisibility();
+        renderContentOnly();
     }
 
     private void requestNotifPermission() {
@@ -87,13 +100,12 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0B0F19"));
-        root.setPadding(28, 52, 28, 20);
+        root.setPadding(24, 50, 24, 18);
 
-        // Header
         TextView title = new TextView(this);
-        title.setText("NetSpy v2");
+        title.setText("NetSpy v3");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         title.setTypeface(null, Typeface.BOLD);
         root.addView(title);
 
@@ -102,17 +114,16 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tvTotalSpeed.setTextColor(Color.parseColor("#4ADE80"));
         tvTotalSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         tvTotalSpeed.setTypeface(null, Typeface.BOLD);
-        tvTotalSpeed.setPadding(0, 8, 0, 2);
+        tvTotalSpeed.setPadding(0, 6, 0, 2);
         root.addView(tvTotalSpeed);
 
         tvStatus = new TextView(this);
         tvStatus.setText("Durum: " + MonitorService.statusMessage);
         tvStatus.setTextColor(Color.parseColor("#94A3B8"));
         tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tvStatus.setPadding(0, 0, 0, 14);
+        tvStatus.setPadding(0, 0, 0, 12);
         root.addView(tvStatus);
 
-        // Control buttons
         LinearLayout ctrlRow = new LinearLayout(this);
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -150,40 +161,136 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         ctrlRow.addView(btnOverlay, lp2);
         root.addView(ctrlRow);
 
-        // Navigation Tabs
+        // 5 Navigation Tabs
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabRow.setPadding(0, 16, 0, 12);
-        String[] tabNames = {"Canlı", "7 Ağ Paneli", "Uygulamalar", "Ayarlar"};
-        for (int i = 0; i < 4; i++) {
+        tabRow.setPadding(0, 14, 0, 10);
+        String[] tabNames = {"Canlı", "7 Ağ", "Uygulama", "Log", "Ayarlar"};
+        for (int i = 0; i < 5; i++) {
             final int idx = i;
             Button tb = makeSmallTab(tabNames[i], i == currentTab);
             tb.setOnClickListener(v -> {
                 currentTab = idx;
                 updateTabHighlights();
-                renderCurrentTab();
+                updateFilterBarVisibility();
+                mainScroll.scrollTo(0, 0);
+                renderContentOnly();
             });
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 3) tlp.setMargins(0, 0, 6, 0);
+            if (i < 4) tlp.setMargins(0, 0, 5, 0);
             tabRow.addView(tb, tlp);
             tabButtons[i] = tb;
         }
         root.addView(tabRow);
 
-        // Scrollable body
-        ScrollView scroll = new ScrollView(this);
-        bodyContainer = new LinearLayout(this);
-        bodyContainer.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(bodyContainer);
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        // Persistent Range Bar
+        rangeScrollBar = buildPersistentRangeBar();
+        root.addView(rangeScrollBar);
+
+        // Persistent Category Bar
+        categoryScrollBar = buildPersistentCategoryBar();
+        root.addView(categoryScrollBar);
+
+        // Scrollable Content Area
+        mainScroll = new ScrollView(this);
+        contentContainer = new LinearLayout(this);
+        contentContainer.setOrientation(LinearLayout.VERTICAL);
+        mainScroll.addView(contentContainer);
+        root.addView(mainScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
         refreshHeaderButtons();
     }
 
+    private HorizontalScrollView buildPersistentRangeBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 4, 0, 8);
+
+        for (int i = 0; i < RANGE_LABELS.length; i++) {
+            final int idx = i;
+            Button chip = makeChip(RANGE_LABELS[i], idx == selectedRange);
+            chip.setOnClickListener(v -> {
+                if (idx == RANGE_CUSTOM) {
+                    promptCustomMinutes();
+                } else {
+                    selectedRange = idx;
+                    refreshRangeChipColors();
+                    renderContentOnly();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 8, 0);
+            row.addView(chip, lp);
+            rangeChips[i] = chip;
+        }
+        hsv.addView(row);
+        return hsv;
+    }
+
+    private HorizontalScrollView buildPersistentCategoryBar() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 2, 0, 8);
+
+        String[] keys = new String[NetworkCategory.ALL.length + 1];
+        keys[0] = "ALL";
+        System.arraycopy(NetworkCategory.ALL, 0, keys, 1, NetworkCategory.ALL.length);
+
+        for (String k : keys) {
+            final String key = k;
+            String lbl = key.equals("ALL") ? "Tümü" : NetworkCategory.label(key);
+            Button chip = makeChip(lbl, key.equals(selectedCategoryFilter));
+            chip.setOnClickListener(v -> {
+                selectedCategoryFilter = key;
+                refreshCategoryChipColors();
+                renderContentOnly();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 8, 0);
+            row.addView(chip, lp);
+            categoryChips.put(key, chip);
+        }
+        hsv.addView(row);
+        return hsv;
+    }
+
+    private void updateFilterBarVisibility() {
+        boolean showRange = (currentTab == TAB_PANEL || currentTab == TAB_APPS);
+        rangeScrollBar.setVisibility(showRange ? View.VISIBLE : View.GONE);
+        if (rangeChips[RANGE_SEC] != null) {
+            rangeChips[RANGE_SEC].setVisibility(currentTab == TAB_APPS ? View.GONE : View.VISIBLE);
+            if (currentTab == TAB_APPS && selectedRange == RANGE_SEC) {
+                selectedRange = RANGE_DAY;
+                refreshRangeChipColors();
+            }
+        }
+        categoryScrollBar.setVisibility(currentTab == TAB_APPS ? View.VISIBLE : View.GONE);
+    }
+
+    private void refreshRangeChipColors() {
+        for (int i = 0; i < rangeChips.length; i++) {
+            GradientDrawable bg = (GradientDrawable) rangeChips[i].getBackground();
+            bg.setColor(Color.parseColor(i == selectedRange ? "#2563EB" : "#1E293B"));
+        }
+    }
+
+    private void refreshCategoryChipColors() {
+        for (Map.Entry<String, Button> e : categoryChips.entrySet()) {
+            GradientDrawable bg = (GradientDrawable) e.getValue().getBackground();
+            bg.setColor(Color.parseColor(e.getKey().equals(selectedCategoryFilter) ? "#2563EB" : "#1E293B"));
+        }
+    }
+
     private void updateTabHighlights() {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < tabButtons.length; i++) {
             GradientDrawable bg = (GradientDrawable) tabButtons[i].getBackground();
             bg.setColor(Color.parseColor(i == currentTab ? "#0284C7" : "#1E293B"));
         }
@@ -199,8 +306,8 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 Color.parseColor(MonitorService.overlayEnabled ? "#16A34A" : "#1E293B"));
     }
 
-    private void renderCurrentTab() {
-        bodyContainer.removeAllViews();
+    private void renderContentOnly() {
+        contentContainer.removeAllViews();
         switch (currentTab) {
             case TAB_LIVE:
                 renderLiveTab();
@@ -211,6 +318,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             case TAB_APPS:
                 renderAppsTab();
                 break;
+            case TAB_LOG:
+                renderLogTab();
+                break;
             case TAB_SETTINGS:
                 renderSettingsTab();
                 break;
@@ -219,191 +329,288 @@ public class MainActivity extends Activity implements MonitorService.Listener {
 
     // --- TAB 0: CANLI ---
     private void renderLiveTab() {
-        bodyContainer.addView(makeSectionHeader("ANLIK AKTİF UYGULAMALAR (ROOT eBPF)"));
+        contentContainer.addView(makeSectionHeader("ANLIK AKTİF UYGULAMALAR (ROOT eBPF)"));
         if (!MonitorService.rootActive && MonitorService.isRunning) {
-            bodyContainer.addView(makeInfoCard(
-                    "Root'suz moddasın. Anlık toplam hız ve 7 ağ paneli çalışır. Uygulama bazlı toplam harcamayı 'Uygulamalar' sekmesinden (Kullanım Erişimi izniyle) görebilirsin; saniyelik uygulama hızı için Root modu gerekir."));
+            contentContainer.addView(makeInfoCard(
+                    "Root'suz moddasın. Anlık toplam hız ve 7 ağ paneli çalışır. Uygulama harcamaları 'Uygulama' sekmesindedir; saniyelik uygulama hızı için Root gerekir."));
         } else if (MonitorService.lastActiveApps.isEmpty()) {
-            bodyContainer.addView(makeCardRow("Şu an veri akışı yok", "", "#64748B", "#64748B"));
+            contentContainer.addView(makeCardRow("Şu an veri akışı yok", "", "#64748B", "#64748B"));
         } else {
             for (MonitorService.AppTraffic a : MonitorService.lastActiveApps) {
                 String right = "↓ " + FormatUtils.formatSpeed(a.rxSpeed) + "  ↑ " + FormatUtils.formatSpeed(a.txSpeed);
-                bodyContainer.addView(makeCardRow(a.name, right, "#FFFFFF", "#4ADE80"));
+                contentContainer.addView(makeCardRow(a.name, right, "#FFFFFF", "#4ADE80"));
             }
         }
 
-        bodyContainer.addView(makeSectionHeader("SON 1 SAATTE VERİ HARCAYANLAR (TEKRARSIZ TOPLAM)"));
+        contentContainer.addView(makeSectionHeader("SON 1 SAATTE VERİ HARCAYANLAR (TEKRARSIZ TOPLAM)"));
         long now = System.currentTimeMillis();
-        List<TrafficDbHelper.AppSummary> recent = TrafficDbHelper.get(this)
-                .queryAppTotals(now - 3600_000L, now, "ALL");
-        if (recent.isEmpty() && !MonitorService.rootActive) {
-            recent = UsageStatsHelper.querySystemAppUsage(this, now - 3600_000L, now, "ALL");
-        }
+        List<TrafficDbHelper.AppSummary> recent = MonitorService.mergeAppSummaries(
+                TrafficDbHelper.get(this).queryAppTotals(now - 3600_000L, now, "ALL"),
+                UsageStatsHelper.querySystemAppUsage(this, now - 3600_000L, now, "ALL")
+        );
         if (recent.isEmpty()) {
-            bodyContainer.addView(makeCardRow("Son 1 saatte kayıt yok", "", "#64748B", "#64748B"));
+            contentContainer.addView(makeCardRow("Son 1 saatte kayıt yok", "", "#64748B", "#64748B"));
         } else {
             int max = Math.min(20, recent.size());
             for (int i = 0; i < max; i++) {
                 TrafficDbHelper.AppSummary s = recent.get(i);
-                String left = s.appName + "  (" + timeFmt.format(new Date(s.lastSeen)) + ")";
+                String left = s.appName;
                 String right = FormatUtils.formatBytes(s.total());
-                bodyContainer.addView(makeCardRow(left, right, "#E2E8F0", "#38BDF8"));
+                contentContainer.addView(makeCardRow(left, right, "#E2E8F0", "#38BDF8"));
             }
         }
     }
 
     // --- TAB 1: 7 AĞ PANELİ ---
     private void renderPanelTab() {
-        bodyContainer.addView(makeRangeSelectorRow());
-
         long[] bounds = getRangeBounds(selectedRange);
         long startMs = bounds[0];
         long endMs = bounds[1];
 
         if (selectedRange == RANGE_SEC) {
-            bodyContainer.addView(makeSectionHeader("SANİYELİK CANLI AKIŞ (SON 60 SANİYE)"));
+            contentContainer.addView(makeSectionHeader("SANİYELİK CANLI AKIŞ (SON 60 SANİYE)"));
             synchronized (MonitorService.secondRing) {
                 if (MonitorService.secondRing.isEmpty()) {
-                    bodyContainer.addView(makeCardRow("Henüz saniyelik veri yok", "", "#64748B", "#64748B"));
+                    contentContainer.addView(makeCardRow("Henüz saniyelik veri yok", "", "#64748B", "#64748B"));
                 } else {
                     int max = Math.min(25, MonitorService.secondRing.size());
                     for (int i = 0; i < max; i++) {
                         MonitorService.SecondSample s = MonitorService.secondRing.get(i);
                         String left = "[" + timeFmt.format(new Date(s.timeMs)) + "] " + s.netLabel;
                         String right = "↓" + FormatUtils.formatBytes(s.rxBytes) + " ↑" + FormatUtils.formatBytes(s.txBytes);
-                        bodyContainer.addView(makeCardRow(left, right, "#E2E8F0", "#60A5FA"));
+                        contentContainer.addView(makeCardRow(left, right, "#E2E8F0", "#60A5FA"));
                     }
                 }
             }
             return;
         }
 
-        String headerText = "AĞ KATEGORİLERİ (" + RANGE_LABELS[selectedRange].toUpperCase(Locale.ROOT)
-                + (selectedRange == RANGE_CUSTOM ? " - " + customMinutes + " DK" : "") + ")";
-        bodyContainer.addView(makeSectionHeader(headerText));
+        TrafficDbHelper db = TrafficDbHelper.get(this);
+        TrafficDbHelper.BytesPair dbTot = db.queryDeviceTotal(startMs, endMs);
+        TrafficDbHelper.BytesPair sysTot = UsageStatsHelper.querySystemDeviceTotal(this, startMs, endMs, "ALL");
+        long totRx = Math.max(dbTot.rx, sysTot.rx);
+        long totTx = Math.max(dbTot.tx, sysTot.tx);
 
-        Map<String, TrafficDbHelper.BytesPair> totals = TrafficDbHelper.get(this).queryNetworkTotals(startMs, endMs);
+        contentContainer.addView(makeTotalHighlightCard(
+                "CİHAZ TOPLAM VERİ (" + RANGE_LABELS[selectedRange].toUpperCase(Locale.ROOT)
+                        + (selectedRange == RANGE_CUSTOM ? " - " + customMinutes + " DK" : "") + ")",
+                totRx, totTx));
+
+        contentContainer.addView(makeSectionHeader("7 AĞ KATEGORİSİ KIRILIMI"));
+        Map<String, TrafficDbHelper.BytesPair> totals = db.queryNetworkTotals(startMs, endMs);
 
         for (String cat : NetworkCategory.ALL) {
             TrafficDbHelper.BytesPair bp = totals.get(cat);
             long rx = bp != null ? bp.rx : 0;
             long tx = bp != null ? bp.tx : 0;
+            // For Wi-Fi / Mobile, also consider system stats if DB is smaller
+            if (cat.equals(NetworkCategory.WIFI) || cat.equals(NetworkCategory.MOBILE)) {
+                TrafficDbHelper.BytesPair sb = UsageStatsHelper.querySystemDeviceTotal(this, startMs, endMs, cat);
+                rx = Math.max(rx, sb.rx);
+                tx = Math.max(tx, sb.tx);
+            }
             String right = FormatUtils.formatBytes(rx + tx)
                     + "  (↓" + FormatUtils.formatBytes(rx) + " ↑" + FormatUtils.formatBytes(tx) + ")";
-            bodyContainer.addView(makeCardRow(NetworkCategory.label(cat), right, "#FFFFFF",
+            contentContainer.addView(makeCardRow(NetworkCategory.label(cat), right, "#FFFFFF",
                     (rx + tx) > 0 ? "#4ADE80" : "#64748B"));
         }
     }
 
     // --- TAB 2: UYGULAMALAR ---
     private void renderAppsTab() {
-        bodyContainer.addView(makeRangeSelectorRow());
-        bodyContainer.addView(makeCategoryFilterRow());
-
         long[] bounds = getRangeBounds(selectedRange);
         long startMs = bounds[0];
         long endMs = bounds[1];
 
-        List<TrafficDbHelper.AppSummary> list = TrafficDbHelper.get(this)
-                .queryAppTotals(startMs, endMs, selectedCategoryFilter);
+        TrafficDbHelper db = TrafficDbHelper.get(this);
 
-        // Fallback to Android NetworkStatsManager if rootless or DB empty
-        if (list.isEmpty() && !MonitorService.rootActive) {
-            if (!UsageStatsHelper.hasUsagePermission(this)) {
-                bodyContainer.addView(makeInfoCard(
-                        "Root'suz modda uygulama harcamalarını görmek için Ayarlar sekmesinden 'Kullanım Erişimi İzni'ni aç."));
-                return;
+        // Device total for selected filter
+        long totRx = 0, totTx = 0;
+        if (selectedCategoryFilter.equals("ALL")) {
+            TrafficDbHelper.BytesPair dbTot = db.queryDeviceTotal(startMs, endMs);
+            TrafficDbHelper.BytesPair sysTot = UsageStatsHelper.querySystemDeviceTotal(this, startMs, endMs, "ALL");
+            totRx = Math.max(dbTot.rx, sysTot.rx);
+            totTx = Math.max(dbTot.tx, sysTot.tx);
+        } else {
+            Map<String, TrafficDbHelper.BytesPair> map = db.queryNetworkTotals(startMs, endMs);
+            TrafficDbHelper.BytesPair bp = map.get(selectedCategoryFilter);
+            if (bp != null) {
+                totRx = bp.rx;
+                totTx = bp.tx;
             }
-            list = UsageStatsHelper.querySystemAppUsage(this, startMs, endMs, selectedCategoryFilter);
+            if (UsageStatsHelper.supportsCategory(selectedCategoryFilter)) {
+                TrafficDbHelper.BytesPair sysTot = UsageStatsHelper.querySystemDeviceTotal(this, startMs, endMs, selectedCategoryFilter);
+                totRx = Math.max(totRx, sysTot.rx);
+                totTx = Math.max(totTx, sysTot.tx);
+            }
         }
 
-        bodyContainer.addView(makeSectionHeader("UYGULAMA VERİ HARCAMASI (TOPLAM)"));
-        if (list.isEmpty()) {
-            bodyContainer.addView(makeCardRow("Seçili aralıkta veri kaydı yok", "", "#64748B", "#64748B"));
+        String filterTitle = selectedCategoryFilter.equals("ALL") ? "TÜM AĞLAR" : NetworkCategory.label(selectedCategoryFilter).toUpperCase(Locale.ROOT);
+        contentContainer.addView(makeTotalHighlightCard("TOPLAM VERİ (" + filterTitle + ")", totRx, totTx));
+
+        List<TrafficDbHelper.AppSummary> dbList = db.queryAppTotals(startMs, endMs, selectedCategoryFilter);
+        List<TrafficDbHelper.AppSummary> sysList = UsageStatsHelper.supportsCategory(selectedCategoryFilter)
+                ? UsageStatsHelper.querySystemAppUsage(this, startMs, endMs, selectedCategoryFilter)
+                : null;
+
+        List<TrafficDbHelper.AppSummary> merged = MonitorService.mergeAppSummaries(dbList, sysList);
+
+        if (merged.isEmpty() && !UsageStatsHelper.hasUsagePermission(this) && !MonitorService.rootActive) {
+            contentContainer.addView(makeInfoCard(
+                    "Uygulama harcamalarını görmek için Ayarlar sekmesinden 'Kullanım Erişimi İzni'ni aç."));
+            return;
+        }
+
+        contentContainer.addView(makeSectionHeader("UYGULAMA VERİ HARCAMASI"));
+        if (merged.isEmpty()) {
+            contentContainer.addView(makeCardRow("Seçili aralık / kategoride veri kaydı yok", "", "#64748B", "#64748B"));
         } else {
-            for (TrafficDbHelper.AppSummary a : list) {
+            for (TrafficDbHelper.AppSummary a : merged) {
                 MonitorService.AppTraffic live = liveAppMap.get(a.uid);
                 String left = a.appName;
                 if (live != null && live.totalSpeed > 0) {
-                    left += "  • CANLI " + FormatUtils.formatSpeed(live.totalSpeed);
+                    left += "  • " + FormatUtils.formatSpeed(live.totalSpeed);
                 }
                 String right = FormatUtils.formatBytes(a.total())
                         + " (↓" + FormatUtils.formatBytes(a.rx) + " ↑" + FormatUtils.formatBytes(a.tx) + ")";
-                bodyContainer.addView(makeCardRow(left, right,
+                contentContainer.addView(makeCardRow(left, right,
                         live != null ? "#4ADE80" : "#FFFFFF", "#38BDF8"));
             }
         }
     }
 
-    // --- TAB 3: AYARLAR ---
+    // --- TAB 3: LOG PANELİ ---
+    private void renderLogTab() {
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, 6, 0, 12);
+
+        Button btnDiag = makeButton("eBPF Teşhis Al", "#0284C7");
+        btnDiag.setOnClickListener(v -> {
+            Intent i = new Intent(this, MonitorService.class);
+            i.setAction(MonitorService.ACTION_RUN_DIAG);
+            startService(i);
+            Toast.makeText(this, "Teşhis alınıyor (2 sn)...", Toast.LENGTH_SHORT).show();
+            contentContainer.postDelayed(this::renderContentOnly, 1800);
+        });
+
+        Button btnCopy = makeButton("Kopyala", "#16A34A");
+        btnCopy.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("NetSpyLog", DebugLog.dumpAll()));
+                Toast.makeText(this, "Loglar panoya kopyalandı", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        Button btnClr = makeButton("Temizle", "#991B1B");
+        btnClr.setOnClickListener(v -> {
+            DebugLog.clear();
+            renderContentOnly();
+        });
+
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f);
+        p1.setMargins(0, 0, 8, 0);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p2.setMargins(0, 0, 8, 0);
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+        btnRow.addView(btnDiag, p1);
+        btnRow.addView(btnCopy, p2);
+        btnRow.addView(btnClr, p3);
+        contentContainer.addView(btnRow);
+
+        contentContainer.addView(makeSectionHeader("CANLI TEŞHİS LOGLARI"));
+        List<String> lines = DebugLog.snapshot();
+        if (lines.isEmpty()) {
+            contentContainer.addView(makeCardRow("Henüz log yok. 'eBPF Teşhis Al' butonuna bas.", "", "#64748B", "#64748B"));
+        } else {
+            TextView tv = new TextView(this);
+            StringBuilder sb = new StringBuilder();
+            for (String s : lines) {
+                sb.append(s).append("\n");
+            }
+            tv.setText(sb.toString());
+            tv.setTextColor(Color.parseColor("#CBD5E1"));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tv.setTypeface(Typeface.MONOSPACE);
+            tv.setPadding(18, 16, 18, 16);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#0F172A"));
+            bg.setCornerRadius(12f);
+            tv.setBackground(bg);
+            contentContainer.addView(tv);
+        }
+    }
+
+    // --- TAB 4: AYARLAR ---
     private void renderSettingsTab() {
-        bodyContainer.addView(makeSectionHeader("ÇALIŞMA MODU VE İZİNLER"));
+        contentContainer.addView(makeSectionHeader("ÇALIŞMA MODU VE İZİNLER"));
 
         boolean rootPref = Prefs.isRootMode(this);
-        bodyContainer.addView(makeSettingButton(
+        contentContainer.addView(makeSettingButton(
                 "Root Modu (Anlık eBPF Takibi): " + (rootPref ? "AÇIK" : "KAPALI (Root'suz)"),
                 v -> {
                     Prefs.setRootMode(this, !rootPref);
                     notifyServiceRefresh();
-                    renderCurrentTab();
+                    renderContentOnly();
                 }));
 
         boolean hasUsage = UsageStatsHelper.hasUsagePermission(this);
-        bodyContainer.addView(makeSettingButton(
-                "Kullanım Erişimi İzni (Root'suz Uygulama Takibi): " + (hasUsage ? "VERİLDİ" : "İZİN VER"),
+        contentContainer.addView(makeSettingButton(
+                "Kullanım Erişimi İzni (Sistem Geçmişi): " + (hasUsage ? "VERİLDİ" : "İZİN VER"),
                 v -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))));
 
-        bodyContainer.addView(makeSectionHeader("GÖRÜNÜM VE BİLDİRİM"));
+        contentContainer.addView(makeSectionHeader("GÖRÜNÜM VE BİLDİRİM"));
 
         boolean notifPopup = Prefs.isNotifOpensPopup(this);
-        bodyContainer.addView(makeSettingButton(
-                "Bildirime Tıklayınca: " + (notifPopup ? "Minimal Pencere Aç" : "Tam Uygulamayı Aç"),
+        contentContainer.addView(makeSettingButton(
+                "Bildirime Tıklayınca: " + (notifPopup ? "Ekran Üstü Minimal Pencere" : "Tam Uygulama"),
                 v -> {
                     Prefs.setNotifOpensPopup(this, !notifPopup);
                     notifyServiceRefresh();
-                    renderCurrentTab();
+                    renderContentOnly();
                 }));
 
         int interval = Prefs.getIntervalSec(this);
-        bodyContainer.addView(makeSettingButton(
-                "Güncelleme Sıklığı: " + interval + " saniye (Değiştirmek için bas)",
+        contentContainer.addView(makeSettingButton(
+                "Güncelleme Sıklığı: " + interval + " saniye (Değiştir)",
                 v -> {
                     int next = interval == 1 ? 2 : (interval == 2 ? 5 : 1);
                     Prefs.setIntervalSec(this, next);
                     notifyServiceRefresh();
-                    renderCurrentTab();
+                    renderContentOnly();
                 }));
 
         int sp = Prefs.getOverlayTextSp(this);
-        bodyContainer.addView(makeSettingButton(
+        contentContainer.addView(makeSettingButton(
                 "Ekran Üstü Yazı Boyutu: " + sp + " sp (Değiştir)",
                 v -> {
                     int next = sp == 10 ? 11 : (sp == 11 ? 13 : 10);
                     Prefs.setOverlayTextSp(this, next);
                     notifyServiceRefresh();
-                    renderCurrentTab();
+                    renderContentOnly();
                 }));
 
         int alpha = Prefs.getOverlayAlpha(this);
-        bodyContainer.addView(makeSettingButton(
+        contentContainer.addView(makeSettingButton(
                 "Ekran Üstü Şeffaflık: %" + Math.round(alpha * 100f / 255f) + " (Değiştir)",
                 v -> {
                     int next = alpha == 210 ? 150 : (alpha == 150 ? 255 : 210);
                     Prefs.setOverlayAlpha(this, next);
                     notifyServiceRefresh();
-                    renderCurrentTab();
+                    renderContentOnly();
                 }));
 
-        bodyContainer.addView(makeSectionHeader("VERİTABANI"));
+        contentContainer.addView(makeSectionHeader("VERİTABANI"));
         Button btnReset = makeButton("Tüm Kayıtlı Verileri Temizle", "#991B1B");
         btnReset.setOnClickListener(v -> {
             TrafficDbHelper.get(this).clearAll();
             synchronized (MonitorService.secondRing) {
                 MonitorService.secondRing.clear();
             }
-            Toast.makeText(this, "Tüm geçmiş temizlendi", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Yerel veritabanı temizlendi", Toast.LENGTH_SHORT).show();
         });
-        bodyContainer.addView(btnReset);
+        contentContainer.addView(btnReset);
     }
 
     private void notifyServiceRefresh() {
@@ -412,61 +619,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             i.setAction(MonitorService.ACTION_REFRESH_SETTINGS);
             startService(i);
         }
-    }
-
-    private View makeRangeSelectorRow() {
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, 4, 0, 10);
-
-        for (int i = 0; i < RANGE_LABELS.length; i++) {
-            final int idx = i;
-            if (currentTab == TAB_APPS && idx == RANGE_SEC) continue;
-            Button chip = makeChip(RANGE_LABELS[i], idx == selectedRange);
-            chip.setOnClickListener(v -> {
-                if (idx == RANGE_CUSTOM) {
-                    promptCustomMinutes();
-                } else {
-                    selectedRange = idx;
-                    renderCurrentTab();
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, 8, 0);
-            row.addView(chip, lp);
-        }
-        hsv.addView(row);
-        return hsv;
-    }
-
-    private View makeCategoryFilterRow() {
-        HorizontalScrollView hsv = new HorizontalScrollView(this);
-        hsv.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, 0, 0, 10);
-
-        String[] keys = new String[NetworkCategory.ALL.length + 1];
-        keys[0] = "ALL";
-        System.arraycopy(NetworkCategory.ALL, 0, keys, 1, NetworkCategory.ALL.length);
-
-        for (String k : keys) {
-            String lbl = k.equals("ALL") ? "Tümü" : NetworkCategory.label(k);
-            Button chip = makeChip(lbl, k.equals(selectedCategoryFilter));
-            chip.setOnClickListener(v -> {
-                selectedCategoryFilter = k;
-                renderCurrentTab();
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, 8, 0);
-            row.addView(chip, lp);
-        }
-        hsv.addView(row);
-        return hsv;
     }
 
     private void promptCustomMinutes() {
@@ -483,7 +635,8 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                         int val = Integer.parseInt(input.getText().toString().trim());
                         customMinutes = Math.max(1, val);
                         selectedRange = RANGE_CUSTOM;
-                        renderCurrentTab();
+                        refreshRangeChipColors();
+                        renderContentOnly();
                     } catch (Exception ignored) {}
                 })
                 .setNegativeButton("İptal", null)
@@ -495,7 +648,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         Calendar cal = Calendar.getInstance();
         switch (range) {
             case RANGE_SEC:
-                return new long[]{now - 60_000L, now};
             case RANGE_MIN:
                 return new long[]{now - 60_000L, now};
             case RANGE_HOUR:
@@ -518,14 +670,55 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         }
     }
 
+    private View makeTotalHighlightCard(String label, long rx, long tx) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(24, 20, 24, 20);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#172554"));
+        bg.setCornerRadius(16f);
+        bg.setStroke(2, Color.parseColor("#2563EB"));
+        box.setBackground(bg);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = 4;
+        lp.bottomMargin = 10;
+        box.setLayoutParams(lp);
+
+        TextView t1 = new TextView(this);
+        t1.setText(label);
+        t1.setTextColor(Color.parseColor("#93C5FD"));
+        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        t1.setTypeface(null, Typeface.BOLD);
+        box.addView(t1);
+
+        TextView t2 = new TextView(this);
+        t2.setText(FormatUtils.formatBytes(rx + tx));
+        t2.setTextColor(Color.WHITE);
+        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        t2.setTypeface(null, Typeface.BOLD);
+        t2.setPadding(0, 4, 0, 2);
+        box.addView(t2);
+
+        TextView t3 = new TextView(this);
+        t3.setText("İndirme: ↓ " + FormatUtils.formatBytes(rx) + "    Yükleme: ↑ " + FormatUtils.formatBytes(tx));
+        t3.setTextColor(Color.parseColor("#CBD5E1"));
+        t3.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        box.addView(t3);
+
+        return box;
+    }
+
     private Button makeButton(String text, String colorHex) {
         Button b = new Button(this);
         b.setText(text);
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(colorHex));
-        bg.setCornerRadius(16f);
+        bg.setCornerRadius(14f);
         b.setBackground(bg);
         return b;
     }
@@ -536,10 +729,10 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        b.setPadding(6, 14, 6, 14);
+        b.setPadding(4, 14, 4, 14);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(active ? "#0284C7" : "#1E293B"));
-        bg.setCornerRadius(14f);
+        bg.setCornerRadius(12f);
         b.setBackground(bg);
         return b;
     }
@@ -565,7 +758,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tv.setText(text);
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        tv.setPadding(24, 24, 24, 24);
+        tv.setPadding(24, 22, 24, 22);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#161D2C"));
         bg.setCornerRadius(14f);
@@ -584,7 +777,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tv.setTextColor(Color.parseColor("#94A3B8"));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tv.setTypeface(null, Typeface.BOLD);
-        tv.setPadding(0, 14, 0, 8);
+        tv.setPadding(0, 12, 0, 8);
         return tv;
     }
 
@@ -593,7 +786,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tv.setText(text);
         tv.setTextColor(Color.parseColor("#CBD5E1"));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setPadding(22, 18, 22, 18);
+        tv.setPadding(22, 16, 22, 16);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#172554"));
         bg.setCornerRadius(14f);
@@ -609,7 +802,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(22, 18, 22, 18);
+        row.setPadding(22, 16, 22, 16);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#141B29"));
@@ -642,7 +835,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         super.onResume();
         MonitorService.mainListener = this;
         refreshHeaderButtons();
-        renderCurrentTab();
+        renderContentOnly();
     }
 
     @Override
@@ -663,8 +856,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             liveAppMap.put(a.uid, a);
         }
 
-        if (currentTab == TAB_LIVE || (currentTab == TAB_PANEL && selectedRange == RANGE_SEC)) {
-            renderCurrentTab();
+        // Update live data every second on all data tabs (never resets filter bars or Settings!)
+        if (currentTab == TAB_LIVE || currentTab == TAB_PANEL || currentTab == TAB_APPS || currentTab == TAB_LOG) {
+            renderContentOnly();
         }
     }
 }

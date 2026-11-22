@@ -16,7 +16,6 @@ import android.widget.TextView;
 
 import java.util.Calendar;
 import java.util.List;
-import java.util.Map;
 
 public class PopupActivity extends Activity implements MonitorService.Listener {
 
@@ -48,8 +47,6 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
         root.addView(header);
 
         tvSpeed = new TextView(this);
-        tvSpeed.setText("↓ " + FormatUtils.formatSpeed(MonitorService.lastTotalRxSpeed)
-                + "   ↑ " + FormatUtils.formatSpeed(MonitorService.lastTotalTxSpeed));
         tvSpeed.setTextColor(Color.parseColor("#4ADE80"));
         tvSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         tvSpeed.setTypeface(null, Typeface.BOLD);
@@ -57,25 +54,16 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
         root.addView(tvSpeed);
 
         tvNet = new TextView(this);
-        tvNet.setText("Aktif Ağ: " + MonitorService.currentNetLabel);
         tvNet.setTextColor(Color.parseColor("#38BDF8"));
         tvNet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        tvNet.setPadding(0, 0, 0, 14);
+        tvNet.setPadding(0, 0, 0, 10);
         root.addView(tvNet);
 
         tvTodaySummary = new TextView(this);
         tvTodaySummary.setTextColor(Color.parseColor("#E2E8F0"));
         tvTodaySummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tvTodaySummary.setPadding(0, 0, 0, 16);
+        tvTodaySummary.setPadding(0, 0, 0, 14);
         root.addView(tvTodaySummary);
-
-        TextView appsTitle = new TextView(this);
-        appsTitle.setText("BUGÜN EN ÇOK HARCAYAN / AKTİF");
-        appsTitle.setTextColor(Color.parseColor("#94A3B8"));
-        appsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        appsTitle.setTypeface(null, Typeface.BOLD);
-        appsTitle.setPadding(0, 4, 0, 8);
-        root.addView(appsTitle);
 
         appsBox = new LinearLayout(this);
         appsBox.setOrientation(LinearLayout.VERTICAL);
@@ -113,7 +101,6 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
             p.gravity = Gravity.CENTER;
             w.setAttributes(p);
         }
-
         refreshSummary();
     }
 
@@ -130,6 +117,10 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
     }
 
     private void refreshSummary() {
+        tvSpeed.setText("↓ " + FormatUtils.formatSpeed(MonitorService.lastTotalRxSpeed)
+                + "   ↑ " + FormatUtils.formatSpeed(MonitorService.lastTotalTxSpeed));
+        tvNet.setText("Aktif Ağ: " + MonitorService.currentNetLabel);
+
         long now = System.currentTimeMillis();
         Calendar cal = Calendar.getInstance();
         cal.set(Calendar.HOUR_OF_DAY, 0);
@@ -138,55 +129,34 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
         long startToday = cal.getTimeInMillis();
 
         TrafficDbHelper db = TrafficDbHelper.get(this);
-        Map<String, TrafficDbHelper.BytesPair> totals = db.queryNetworkTotals(startToday, now);
-
-        StringBuilder sb = new StringBuilder("Bugün → ");
-        boolean any = false;
-        for (String cat : NetworkCategory.ALL) {
-            TrafficDbHelper.BytesPair bp = totals.get(cat);
-            if (bp != null && bp.total() > 0) {
-                if (any) sb.append("  |  ");
-                sb.append(NetworkCategory.label(cat)).append(": ").append(FormatUtils.formatBytes(bp.total()));
-                any = true;
-            }
-        }
-        if (!any) sb.append("Henüz kayıt yok");
-        tvTodaySummary.setText(sb.toString());
+        long tot = Math.max(
+                db.queryDeviceTotal(startToday, now).total(),
+                UsageStatsHelper.querySystemDeviceTotal(this, startToday, now, "ALL").total()
+        );
+        tvTodaySummary.setText("Bugün Cihaz Toplamı: " + FormatUtils.formatBytes(tot));
 
         appsBox.removeAllViews();
-        List<TrafficDbHelper.AppSummary> top = db.queryAppTotals(startToday, now, "ALL");
-        if (top.isEmpty() && !MonitorService.rootActive) {
-            top = UsageStatsHelper.querySystemAppUsage(this, startToday, now, "ALL");
-        }
-
-        if (top.isEmpty()) {
-            TextView tv = new TextView(this);
-            tv.setText("Henüz uygulama verisi yok");
-            tv.setTextColor(Color.parseColor("#64748B"));
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            appsBox.addView(tv);
-        } else {
-            int max = Math.min(5, top.size());
-            for (int i = 0; i < max; i++) {
-                TrafficDbHelper.AppSummary a = top.get(i);
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(0, 6, 0, 6);
-
-                TextView l = new TextView(this);
-                l.setText(a.appName);
-                l.setTextColor(Color.WHITE);
-                l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                row.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView r = new TextView(this);
-                r.setText(FormatUtils.formatBytes(a.total()));
-                r.setTextColor(Color.parseColor("#60A5FA"));
-                r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                row.addView(r);
-
-                appsBox.addView(row);
-            }
+        List<TrafficDbHelper.AppSummary> top = MonitorService.mergeAppSummaries(
+                db.queryAppTotals(startToday, now, "ALL"),
+                UsageStatsHelper.querySystemAppUsage(this, startToday, now, "ALL")
+        );
+        int max = Math.min(5, top.size());
+        for (int i = 0; i < max; i++) {
+            TrafficDbHelper.AppSummary a = top.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, 6, 0, 6);
+            TextView l = new TextView(this);
+            l.setText(a.appName);
+            l.setTextColor(Color.WHITE);
+            l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            row.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            TextView r = new TextView(this);
+            r.setText(FormatUtils.formatBytes(a.total()));
+            r.setTextColor(Color.parseColor("#60A5FA"));
+            r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            row.addView(r);
+            appsBox.addView(row);
         }
     }
 
@@ -200,15 +170,11 @@ public class PopupActivity extends Activity implements MonitorService.Listener {
     @Override
     protected void onPause() {
         super.onPause();
-        if (MonitorService.popupListener == this) {
-            MonitorService.popupListener = null;
-        }
+        if (MonitorService.popupListener == this) MonitorService.popupListener = null;
     }
 
     @Override
     public void onLiveUpdate(long totalRx, long totalTx, String netLabel, boolean isRoot, List<MonitorService.AppTraffic> activeApps) {
-        tvSpeed.setText("↓ " + FormatUtils.formatSpeed(totalRx) + "   ↑ " + FormatUtils.formatSpeed(totalTx));
-        tvNet.setText("Aktif Ağ: " + netLabel + (isRoot ? " (Root)" : " (Root'suz)"));
         refreshSummary();
     }
 }

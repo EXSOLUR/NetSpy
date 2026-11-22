@@ -32,9 +32,16 @@ public class UsageStatsHelper {
         }
     }
 
+    public static boolean supportsCategory(String categoryFilter) {
+        return categoryFilter == null
+                || categoryFilter.equals("ALL")
+                || categoryFilter.equals(NetworkCategory.WIFI)
+                || categoryFilter.equals(NetworkCategory.MOBILE);
+    }
+
     public static List<TrafficDbHelper.AppSummary> querySystemAppUsage(Context ctx, long startMs, long endMs, String categoryFilter) {
         List<TrafficDbHelper.AppSummary> result = new ArrayList<>();
-        if (!hasUsagePermission(ctx)) return result;
+        if (!hasUsagePermission(ctx) || !supportsCategory(categoryFilter)) return result;
 
         NetworkStatsManager nsm = (NetworkStatsManager) ctx.getSystemService(Context.NETWORK_STATS_SERVICE);
         if (nsm == null) return result;
@@ -42,9 +49,9 @@ public class UsageStatsHelper {
         Map<Integer, long[]> map = new HashMap<>();
 
         boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.WIFI) || categoryFilter.equals(NetworkCategory.WIFI_VPN);
+                || categoryFilter.equals(NetworkCategory.WIFI);
         boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.MOBILE) || categoryFilter.equals(NetworkCategory.MOBILE_VPN);
+                || categoryFilter.equals(NetworkCategory.MOBILE);
 
         if (queryWifi) {
             collectType(nsm, ConnectivityManager.TYPE_WIFI, startMs, endMs, map);
@@ -69,6 +76,38 @@ public class UsageStatsHelper {
             }
         });
         return result;
+    }
+
+    public static TrafficDbHelper.BytesPair querySystemDeviceTotal(Context ctx, long startMs, long endMs, String categoryFilter) {
+        if (!hasUsagePermission(ctx) || !supportsCategory(categoryFilter)) {
+            return new TrafficDbHelper.BytesPair(0, 0);
+        }
+        NetworkStatsManager nsm = (NetworkStatsManager) ctx.getSystemService(Context.NETWORK_STATS_SERVICE);
+        if (nsm == null) return new TrafficDbHelper.BytesPair(0, 0);
+
+        long rx = 0, tx = 0;
+        boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL")
+                || categoryFilter.equals(NetworkCategory.WIFI);
+        boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL")
+                || categoryFilter.equals(NetworkCategory.MOBILE);
+
+        try {
+            if (queryWifi) {
+                NetworkStats.Bucket b = nsm.querySummaryForDevice(ConnectivityManager.TYPE_WIFI, null, startMs, endMs);
+                if (b != null) {
+                    rx += b.getRxBytes();
+                    tx += b.getTxBytes();
+                }
+            }
+            if (queryMobile) {
+                NetworkStats.Bucket b = nsm.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, null, startMs, endMs);
+                if (b != null) {
+                    rx += b.getRxBytes();
+                    tx += b.getTxBytes();
+                }
+            }
+        } catch (Exception ignored) {}
+        return new TrafficDbHelper.BytesPair(rx, tx);
     }
 
     private static void collectType(NetworkStatsManager nsm, int type, long startMs, long endMs, Map<Integer, long[]> map) {

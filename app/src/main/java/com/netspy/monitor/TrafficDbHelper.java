@@ -171,6 +171,25 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
         return map;
     }
 
+    public synchronized BytesPair queryDeviceTotal(long startMs, long endMs) {
+        Map<String, BytesPair> map = queryNetworkTotals(startMs, endMs);
+        BytesPair explicitTotal = map.get(NetworkCategory.TOTAL);
+        if (explicitTotal != null && explicitTotal.total() > 0) {
+            return explicitTotal;
+        }
+        // Fallback for older v2 rows before TOTAL category existed
+        long rx = 0, tx = 0;
+        String[] baseCats = {NetworkCategory.MOBILE, NetworkCategory.WIFI, NetworkCategory.BLUETOOTH, NetworkCategory.WIRED};
+        for (String cat : baseCats) {
+            BytesPair bp = map.get(cat);
+            if (bp != null) {
+                rx += bp.rx;
+                tx += bp.tx;
+            }
+        }
+        return new BytesPair(rx, tx);
+    }
+
     public synchronized List<AppSummary> queryAppTotals(long startMs, long endMs, String categoryFilter) {
         List<AppSummary> list = new ArrayList<>();
         long startMin = startMs / 60000L;
@@ -179,19 +198,18 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
 
         Cursor c;
         if (categoryFilter == null || categoryFilter.equals("ALL")) {
-            // Avoid double-counting VPN+WIFI/MOBILE by picking non-overlapping base categories or MAX per bucket
             c = db.rawQuery(
                     "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) FROM (" +
                             "SELECT bucket_min, uid, MAX(app_name) AS app_name, MAX(rx) AS rx, MAX(tx) AS tx, MAX(last_seen) AS last_seen " +
                             "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? GROUP BY bucket_min, uid" +
-                            ") GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 100",
+                            ") GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
                     new String[]{String.valueOf(startMin), String.valueOf(endMin)}
             );
         } else {
             c = db.rawQuery(
                     "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) " +
                             "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? AND category = ? " +
-                            "GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 100",
+                            "GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
                     new String[]{String.valueOf(startMin), String.valueOf(endMin), categoryFilter}
             );
         }
