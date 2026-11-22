@@ -28,11 +28,24 @@ public class NetworkCategory {
             case TOTAL: return "Toplam (Tüm Ağlar)";
             case MOBILE: return "Mobil Veri";
             case WIFI: return "Wi-Fi";
-            case VPN: return "VPN (Toplam)";
+            case VPN: return "VPN";
             case MOBILE_VPN: return "Mobil VPN";
             case WIFI_VPN: return "Wi-Fi VPN";
             case BLUETOOTH: return "Bluetooth";
-            case WIRED: return "Kablolu (Ethernet/USB)";
+            case WIRED: return "Kablolu";
+            default: return cat;
+        }
+    }
+
+    public static String shortLabel(String cat) {
+        switch (cat) {
+            case MOBILE: return "Mobil";
+            case WIFI: return "Wi-Fi";
+            case VPN: return "VPN";
+            case MOBILE_VPN: return "Mobil VPN";
+            case WIFI_VPN: return "Wi-Fi VPN";
+            case BLUETOOTH: return "Bluetooth";
+            case WIRED: return "Kablolu";
             default: return cat;
         }
     }
@@ -108,15 +121,11 @@ public class NetworkCategory {
         } else if (hasWifi) {
             cats.add(WIFI);
             label.append("Wi-Fi");
-            if (hasVpn) {
-                cats.add(WIFI_VPN);
-            }
+            if (hasVpn) cats.add(WIFI_VPN);
         } else if (hasMobile) {
             cats.add(MOBILE);
             label.append("Mobil Veri");
-            if (hasVpn) {
-                cats.add(MOBILE_VPN);
-            }
+            if (hasVpn) cats.add(MOBILE_VPN);
         } else if (hasBt) {
             cats.add(BLUETOOTH);
             label.append("Bluetooth");

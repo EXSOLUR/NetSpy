@@ -18,12 +18,12 @@ public class Prefs {
         get(ctx).edit().putBoolean("root_mode", val).apply();
     }
 
-    public static int getIntervalSec(Context ctx) {
-        return get(ctx).getInt("interval_sec", 1);
+    public static int getIntervalMs(Context ctx) {
+        return Math.max(500, get(ctx).getInt("interval_ms", 1000));
     }
 
-    public static void setIntervalSec(Context ctx, int sec) {
-        get(ctx).edit().putInt("interval_sec", Math.max(1, sec)).apply();
+    public static void setIntervalMs(Context ctx, int ms) {
+        get(ctx).edit().putInt("interval_ms", Math.max(500, Math.min(60000, ms))).apply();
     }
 
     public static boolean isNotifOpensPopup(Context ctx) {
@@ -35,19 +35,23 @@ public class Prefs {
     }
 
     public static int getOverlayTextSp(Context ctx) {
-        return get(ctx).getInt("overlay_sp", 11);
+        return Math.max(8, Math.min(24, get(ctx).getInt("overlay_sp", 11)));
     }
 
     public static void setOverlayTextSp(Context ctx, int sp) {
-        get(ctx).edit().putInt("overlay_sp", sp).apply();
+        get(ctx).edit().putInt("overlay_sp", Math.max(8, Math.min(24, sp))).apply();
     }
 
-    public static int getOverlayAlpha(Context ctx) {
-        return get(ctx).getInt("overlay_alpha", 210);
+    public static int getOverlayAlphaPct(Context ctx) {
+        return Math.max(10, Math.min(100, get(ctx).getInt("overlay_alpha_pct", 82)));
     }
 
-    public static void setOverlayAlpha(Context ctx, int alpha) {
-        get(ctx).edit().putInt("overlay_alpha", alpha).apply();
+    public static void setOverlayAlphaPct(Context ctx, int pct) {
+        get(ctx).edit().putInt("overlay_alpha_pct", Math.max(10, Math.min(100, pct))).apply();
+    }
+
+    public static int getOverlayAlpha255(Context ctx) {
+        return Math.round(getOverlayAlphaPct(ctx) * 255f / 100f);
     }
 
     public static boolean isOverlayEnabled(Context ctx) {

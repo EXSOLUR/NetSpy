@@ -63,7 +63,7 @@ public class RootStatsReader {
             stdin.writeBytes("dumpsys netstats; echo " + END_MARKER + "\n");
             stdin.flush();
 
-            int section = 0; // 0=none, 1=mAppUidStatsMap, 2=mStatsMapA/B
+            int section = 0;
             boolean seenData = false;
             String line;
             while ((line = stdout.readLine()) != null) {
@@ -107,12 +107,9 @@ public class RootStatsReader {
                         section = 0;
                     }
                 } else if (section == 2) {
-                    // Format example: ifaceIndex ifaceName tag_hex uid_int cnt_set rxBytes rxPackets txBytes txPackets
-                    // OR: ifaceIndex uid tag cnt_set rxBytes rxPackets txBytes txPackets
                     if (trimmed.startsWith("ifaceIndex")) continue;
                     String[] parts = trimmed.split("\\s+");
                     if (parts.length >= 9 && isDigits(parts[0]) && isDigits(parts[3])) {
-                        // Only count untagged (0x0) rows to avoid double-counting tagged subsets
                         if (parts[2].equals("0x0") || parts[2].equals("0")) {
                             try {
                                 int uid = Integer.parseInt(parts[3]);
@@ -152,7 +149,6 @@ public class RootStatsReader {
             lastStatsABCount = abMap.size();
             lastReadDurationMs = System.currentTimeMillis() - t0;
 
-            // Merge: prefer mAppUidStatsMap, but if a UID only exists in mStatsMapA/B or has larger delta, include it
             for (Map.Entry<Integer, long[]> e : abMap.entrySet()) {
                 int uid = e.getKey();
                 long abRx = e.getValue()[0];
@@ -164,7 +160,6 @@ public class RootStatsReader {
                     appMap.put(uid, new UidBytes(Math.max(existing.rx, abRx), Math.max(existing.tx, abTx)));
                 }
             }
-
             return appMap;
         } catch (Exception e) {
             DebugLog.add("ROOT", "readStats hatasi: " + e.getMessage());
@@ -182,13 +177,9 @@ public class RootStatsReader {
         }
         try {
             String cmd = "echo '=== mAppUidStatsMap ==='; " +
-                    "dumpsys netstats | grep -A 8 'mAppUidStatsMap:' | head -n 10; " +
+                    "dumpsys netstats | grep -A 10 'mAppUidStatsMap:' | tail -n 10; " +
                     "echo '=== mStatsMapA ==='; " +
-                    "dumpsys netstats | grep -A 8 'mStatsMapA:' | head -n 10; " +
-                    "echo '=== mStatsMapB ==='; " +
-                    "dumpsys netstats | grep -A 8 'mStatsMapB:' | head -n 10; " +
-                    "echo '=== TrafficStats/Proc ==='; " +
-                    "ls -la /proc/net/xt_qtaguid/stats 2>&1; " +
+                    "dumpsys netstats | grep -A 8 'mStatsMapA:' | tail -n 8; " +
                     "echo " + END_MARKER + "\n";
             stdin.writeBytes(cmd);
             stdin.flush();

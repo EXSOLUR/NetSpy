@@ -53,12 +53,8 @@ public class UsageStatsHelper {
         boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL")
                 || categoryFilter.equals(NetworkCategory.MOBILE);
 
-        if (queryWifi) {
-            collectType(nsm, ConnectivityManager.TYPE_WIFI, startMs, endMs, map);
-        }
-        if (queryMobile) {
-            collectType(nsm, ConnectivityManager.TYPE_MOBILE, startMs, endMs, map);
-        }
+        if (queryWifi) collectType(nsm, ConnectivityManager.TYPE_WIFI, startMs, endMs, map);
+        if (queryMobile) collectType(nsm, ConnectivityManager.TYPE_MOBILE, startMs, endMs, map);
 
         for (Map.Entry<Integer, long[]> e : map.entrySet()) {
             int uid = e.getKey();
@@ -94,17 +90,11 @@ public class UsageStatsHelper {
         try {
             if (queryWifi) {
                 NetworkStats.Bucket b = nsm.querySummaryForDevice(ConnectivityManager.TYPE_WIFI, null, startMs, endMs);
-                if (b != null) {
-                    rx += b.getRxBytes();
-                    tx += b.getTxBytes();
-                }
+                if (b != null) { rx += b.getRxBytes(); tx += b.getTxBytes(); }
             }
             if (queryMobile) {
                 NetworkStats.Bucket b = nsm.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, null, startMs, endMs);
-                if (b != null) {
-                    rx += b.getRxBytes();
-                    tx += b.getTxBytes();
-                }
+                if (b != null) { rx += b.getRxBytes(); tx += b.getTxBytes(); }
             }
         } catch (Exception ignored) {}
         return new TrafficDbHelper.BytesPair(rx, tx);
