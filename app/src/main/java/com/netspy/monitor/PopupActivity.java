@@ -33,7 +33,7 @@ public class PopupActivity extends Activity {
         root.addView(tv);
 
         Button btn = new Button(this);
-        btn.setText("NetSpy'ı Aç");
+        btn.setText("Uygulamayı Aç");
         btn.setTextColor(Color.WHITE);
         btn.setOnClickListener(v -> {
             startActivity(new Intent(this, MainActivity.class));

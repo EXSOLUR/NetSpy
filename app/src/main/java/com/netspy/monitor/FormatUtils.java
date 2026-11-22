@@ -24,14 +24,4 @@ public class FormatUtils {
             return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
         }
     }
-
-    public static String formatPerMin(long bytesPerMin) {
-        if (bytesPerMin < 1024) {
-            return bytesPerMin + " B/dk";
-        } else if (bytesPerMin < 1024L * 1024L) {
-            return String.format(Locale.US, "%.1f KB/dk", bytesPerMin / 1024.0);
-        } else {
-            return String.format(Locale.US, "%.2f MB/dk", bytesPerMin / (1024.0 * 1024.0));
-        }
-    }
 }

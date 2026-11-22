@@ -57,12 +57,12 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     private static final String[] RANGE_LABELS = {
             "Saniyelik", "Dakikalık", "Saatlik", "Günlük", "Haftalık", "Aylık", "Yıllık", "Özel"
     };
+    private static final String[] TAB_NAMES = {"Canlı", "Ağ Verisi", "Uygulama", "Log", "Ayarlar"};
 
     private int currentTab = TAB_LIVE;
     private int selectedRange = RANGE_DAY;
     private String selectedCategoryFilter = "ALL";
 
-    // Exact custom date-time range down to the second
     private long customStartMs = System.currentTimeMillis() - 3600_000L;
     private long customEndMs = System.currentTimeMillis();
 
@@ -72,10 +72,10 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     private Button btnOverlay;
     private final Button[] tabButtons = new Button[5];
 
-    // Non-scrolling 2-row grids (all options visible at once, zero swiping!)
-    private LinearLayout rangeGridContainer;
+    private LinearLayout filterPanelContainer;
+    private LinearLayout rangeSectionBlock;
     private final Button[] rangeButtons = new Button[RANGE_LABELS.length];
-    private LinearLayout categoryGridContainer;
+    private LinearLayout categorySectionBlock;
     private final Map<String, Button> categoryButtons = new HashMap<>();
 
     private ScrollView mainScroll;
@@ -89,10 +89,22 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        DebugLog.installCrashHandler();
+        DebugLog.add("UI", "MainActivity acildi (v5.0)");
         requestNotifPermission();
         buildRootUi();
         updateGridVisibility();
         renderContentOnly();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private int getStatusBarHeight() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resId > 0) return getResources().getDimensionPixelSize(resId);
+        return dp(28);
     }
 
     private void requestNotifPermission() {
@@ -107,30 +119,37 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0B0F19"));
-        root.setPadding(24, 48, 24, 16);
+        root.setPadding(dp(12), getStatusBarHeight() + dp(10), dp(12), dp(10));
+
+        // Top compact header row
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NetSpy v4");
+        title.setText("NetSpy v5");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(null, Typeface.BOLD);
-        root.addView(title);
+        headerRow.addView(title);
 
         tvTotalSpeed = new TextView(this);
         tvTotalSpeed.setText("↓ 0 B/s   ↑ 0 B/s");
         tvTotalSpeed.setTextColor(Color.parseColor("#4ADE80"));
-        tvTotalSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        tvTotalSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         tvTotalSpeed.setTypeface(null, Typeface.BOLD);
-        tvTotalSpeed.setPadding(0, 4, 0, 2);
-        root.addView(tvTotalSpeed);
+        tvTotalSpeed.setGravity(Gravity.END);
+        headerRow.addView(tvTotalSpeed, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(headerRow);
 
         tvStatus = new TextView(this);
         tvStatus.setText("Durum: " + MonitorService.statusMessage);
         tvStatus.setTextColor(Color.parseColor("#94A3B8"));
-        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tvStatus.setPadding(0, 0, 0, 10);
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvStatus.setPadding(0, dp(2), 0, dp(8));
         root.addView(tvStatus);
 
+        // Start/Stop + Overlay buttons
         LinearLayout ctrlRow = new LinearLayout(this);
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -138,9 +157,11 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         btnStartStop.setOnClickListener(v -> {
             Intent i = new Intent(this, MonitorService.class);
             if (MonitorService.isRunning) {
+                DebugLog.add("UI", "Durdur butonuna basildi");
                 i.setAction(MonitorService.ACTION_STOP);
                 startService(i);
             } else {
+                DebugLog.add("UI", "Baslat butonuna basildi");
                 i.setAction(MonitorService.ACTION_START);
                 startForegroundService(i);
             }
@@ -150,11 +171,13 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         btnOverlay = makeButton("Ekran Üstü: Kapalı", "#1E293B");
         btnOverlay.setOnClickListener(v -> {
             if (!Settings.canDrawOverlays(this)) {
+                DebugLog.warn("PERM", "Overlay izni istendi");
                 Toast.makeText(this, "Üstte gösterme iznini aç", Toast.LENGTH_LONG).show();
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
                 return;
             }
+            DebugLog.add("UI", "Ekran ustu toggle tiklandi");
             Intent i = new Intent(this, MonitorService.class);
             i.setAction(MonitorService.ACTION_TOGGLE_OVERLAY);
             startForegroundService(i);
@@ -162,41 +185,58 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         });
 
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.setMargins(0, 0, 10, 0);
+        lp1.setMargins(0, 0, dp(6), 0);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         ctrlRow.addView(btnStartStop, lp1);
         ctrlRow.addView(btnOverlay, lp2);
         root.addView(ctrlRow);
 
-        // 5 Navigation Tabs ("7 Ağ" renamed to "Ağ Verisi")
+        // 5 Navigation Tabs
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabRow.setPadding(0, 12, 0, 8);
-        String[] tabNames = {"Canlı", "Ağ Verisi", "Uygulama", "Log", "Ayarlar"};
+        tabRow.setPadding(0, dp(10), 0, dp(8));
         for (int i = 0; i < 5; i++) {
             final int idx = i;
-            Button tb = makeSmallTab(tabNames[i], i == currentTab);
+            Button tb = makeSmallTab(TAB_NAMES[i], i == currentTab);
             tb.setOnClickListener(v -> {
                 currentTab = idx;
+                DebugLog.add("UI", "Sekme degisti -> " + TAB_NAMES[idx]);
                 updateTabHighlights();
                 updateGridVisibility();
                 mainScroll.scrollTo(0, 0);
                 renderContentOnly();
             });
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 4) tlp.setMargins(0, 0, 5, 0);
+            if (i < 4) tlp.setMargins(0, 0, dp(4), 0);
             tabRow.addView(tb, tlp);
             tabButtons[i] = tb;
         }
         root.addView(tabRow);
 
-        // Non-scrolling 2x4 Grid for Time Ranges
-        rangeGridContainer = buildRangeGrid();
-        root.addView(rangeGridContainer);
+        // Prominent divider line below main tabs
+        root.addView(makeDividerLine("#334155", 2, 0, 6));
 
-        // Non-scrolling 2x4 Grid for Network Categories
-        categoryGridContainer = buildCategoryGrid();
-        root.addView(categoryGridContainer);
+        // Grouped Filter Panel (distinct visual card with clear dividers between ZAMAN ARALIĞI and AĞ FİLTRESİ)
+        filterPanelContainer = new LinearLayout(this);
+        filterPanelContainer.setOrientation(LinearLayout.VERTICAL);
+        filterPanelContainer.setPadding(dp(8), dp(6), dp(8), dp(8));
+        GradientDrawable fpBg = new GradientDrawable();
+        fpBg.setColor(Color.parseColor("#111827"));
+        fpBg.setCornerRadius(dp(12));
+        fpBg.setStroke(dp(1), Color.parseColor("#243044"));
+        filterPanelContainer.setBackground(fpBg);
+        LinearLayout.LayoutParams fplp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fplp.bottomMargin = dp(8);
+        filterPanelContainer.setLayoutParams(fplp);
+
+        rangeSectionBlock = buildRangeSection();
+        filterPanelContainer.addView(rangeSectionBlock);
+
+        categorySectionBlock = buildCategorySection();
+        filterPanelContainer.addView(categorySectionBlock);
+
+        root.addView(filterPanelContainer);
 
         mainScroll = new ScrollView(this);
         contentContainer = new LinearLayout(this);
@@ -209,16 +249,33 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         refreshHeaderButtons();
     }
 
-    private LinearLayout buildRangeGrid() {
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(0, 2, 0, 6);
+    private View makeDividerLine(String colorHex, int heightDp, int topDp, int bottomDp) {
+        View line = new View(this);
+        line.setBackgroundColor(Color.parseColor(colorHex));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp));
+        lp.topMargin = dp(topDp);
+        lp.bottomMargin = dp(bottomDp);
+        line.setLayoutParams(lp);
+        return line;
+    }
+
+    private LinearLayout buildRangeSection() {
+        LinearLayout sec = new LinearLayout(this);
+        sec.setOrientation(LinearLayout.VERTICAL);
+
+        TextView lbl = new TextView(this);
+        lbl.setText("ZAMAN ARALIĞI");
+        lbl.setTextColor(Color.parseColor("#60A5FA"));
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        lbl.setTypeface(null, Typeface.BOLD);
+        lbl.setPadding(dp(2), 0, 0, dp(4));
+        sec.addView(lbl);
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, 6, 0, 0);
+        row2.setPadding(0, dp(4), 0, 0);
 
         for (int i = 0; i < RANGE_LABELS.length; i++) {
             final int idx = i;
@@ -228,26 +285,36 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                     openCustomDateTimePicker();
                 } else {
                     selectedRange = idx;
+                    DebugLog.add("UI", "Zaman araligi -> " + RANGE_LABELS[idx]);
                     refreshRangeColors();
                     renderContentOnly();
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i % 4 != 3) lp.setMargins(0, 0, 6, 0);
+            if (i % 4 != 3) lp.setMargins(0, 0, dp(4), 0);
             if (i < 4) row1.addView(b, lp);
             else row2.addView(b, lp);
             rangeButtons[i] = b;
         }
-
-        grid.addView(row1);
-        grid.addView(row2);
-        return grid;
+        sec.addView(row1);
+        sec.addView(row2);
+        return sec;
     }
 
-    private LinearLayout buildCategoryGrid() {
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(0, 2, 0, 8);
+    private LinearLayout buildCategorySection() {
+        LinearLayout sec = new LinearLayout(this);
+        sec.setOrientation(LinearLayout.VERTICAL);
+
+        // Clear divider separating Zaman Aralığı from Ağ Filtresi
+        sec.addView(makeDividerLine("#2E3B52", 1, 8, 6));
+
+        TextView lbl = new TextView(this);
+        lbl.setText("AĞ FİLTRESİ");
+        lbl.setTextColor(Color.parseColor("#2DD4BF"));
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        lbl.setTypeface(null, Typeface.BOLD);
+        lbl.setPadding(dp(2), 0, 0, dp(4));
+        sec.addView(lbl);
 
         String[] keys = new String[NetworkCategory.ALL.length + 1];
         keys[0] = "ALL";
@@ -257,34 +324,33 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, 6, 0, 0);
+        row2.setPadding(0, dp(4), 0, 0);
 
         for (int i = 0; i < keys.length; i++) {
             final String key = keys[i];
-            String lbl = key.equals("ALL") ? "Tümü" : NetworkCategory.shortLabel(key);
-            Button b = makeGridChip(lbl, key.equals(selectedCategoryFilter));
+            String lblTxt = key.equals("ALL") ? "Tümü" : NetworkCategory.shortLabel(key);
+            Button b = makeGridChip(lblTxt, key.equals(selectedCategoryFilter));
             b.setOnClickListener(v -> {
                 selectedCategoryFilter = key;
+                DebugLog.add("UI", "Ag filtresi -> " + key);
                 refreshCategoryColors();
                 renderContentOnly();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i % 4 != 3) lp.setMargins(0, 0, 6, 0);
+            if (i % 4 != 3) lp.setMargins(0, 0, dp(4), 0);
             if (i < 4) row1.addView(b, lp);
             else row2.addView(b, lp);
             categoryButtons.put(key, b);
         }
-
-        grid.addView(row1);
-        grid.addView(row2);
-        return grid;
+        sec.addView(row1);
+        sec.addView(row2);
+        return sec;
     }
 
     private void updateGridVisibility() {
-        boolean showRange = (currentTab == TAB_NET || currentTab == TAB_APPS);
-        rangeGridContainer.setVisibility(showRange ? View.VISIBLE : View.GONE);
+        boolean showPanel = (currentTab == TAB_NET || currentTab == TAB_APPS);
+        filterPanelContainer.setVisibility(showPanel ? View.VISIBLE : View.GONE);
 
-        // Saniyelik is ONLY in Uygulama tab (removed from Ağ Verisi tab as requested!)
         if (rangeButtons[RANGE_SEC] != null) {
             rangeButtons[RANGE_SEC].setVisibility(currentTab == TAB_NET ? View.GONE : View.VISIBLE);
             if (currentTab == TAB_NET && selectedRange == RANGE_SEC) {
@@ -292,7 +358,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 refreshRangeColors();
             }
         }
-        categoryGridContainer.setVisibility(currentTab == TAB_APPS ? View.VISIBLE : View.GONE);
+        categorySectionBlock.setVisibility(currentTab == TAB_APPS ? View.VISIBLE : View.GONE);
     }
 
     private void refreshRangeColors() {
@@ -342,7 +408,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         contentContainer.addView(makeSectionHeader("SON 1 DAKİKA & ŞU AN AKTİF (ROOT eBPF)"));
         if (!MonitorService.rootActive && MonitorService.isRunning) {
             contentContainer.addView(makeInfoCard(
-                    "Root'suz moddasın. Anlık toplam hız ve Ağ Verisi paneli çalışır. Saniyelik uygulama takibi için Ayarlar'dan Root Modu anahtarını aç."));
+                    "Root'suz moddasın. Anlık uygulama takibi için Ayarlar'dan Root Modu anahtarını aç."));
         } else {
             List<MonitorService.LastMinApp> lastMin = MonitorService.computeLastMinuteApps();
             if (lastMin.isEmpty()) {
@@ -350,9 +416,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             } else {
                 for (MonitorService.LastMinApp a : lastMin) {
                     String left = a.liveSpeed > 0 ? ("● " + a.name) : a.name;
-                    String right = FormatUtils.formatBytes(a.total60()) + " /dk";
+                    String right = FormatUtils.formatBytes(a.total60()) + " (son 1 dk)";
                     if (a.liveSpeed > 0) {
-                        right = FormatUtils.formatSpeed(a.liveSpeed) + "  •  " + right;
+                        right = FormatUtils.formatSpeed(a.liveSpeed) + "  •  " + FormatUtils.formatBytes(a.total60());
                     }
                     contentContainer.addView(makeCardRow(left, right,
                             a.liveSpeed > 0 ? "#4ADE80" : "#FFFFFF",
@@ -378,7 +444,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         }
     }
 
-    // --- TAB 1: AĞ VERİSİ (Saniyelik kaldırıldı!) ---
+    // --- TAB 1: AĞ VERİSİ ---
     private void renderNetTab() {
         long[] bounds = getRangeBounds(selectedRange);
         long startMs = bounds[0];
@@ -415,7 +481,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         }
     }
 
-    // --- TAB 2: UYGULAMA (Saniyelik buraya eklendi + Özel tarih-saat-saniye desteği!) ---
+    // --- TAB 2: UYGULAMA ---
     private void renderAppsTab() {
         if (selectedRange == RANGE_SEC) {
             contentContainer.addView(makeSectionHeader("SANİYELİK UYGULAMA AKIŞI (SON 60 SANİYE)"));
@@ -477,33 +543,34 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         if (merged.isEmpty()) {
             contentContainer.addView(makeCardRow("Seçili aralık / kategoride veri kaydı yok", "", "#64748B", "#64748B"));
         } else {
-            long minsSpan = Math.max(1L, (endMs - startMs) / 60_000L);
+            long denom = Math.max(1L, totRx + totTx);
             for (TrafficDbHelper.AppSummary a : merged) {
                 MonitorService.AppTraffic live = liveAppMap.get(a.uid);
-                String left = a.appName;
+                int pct = (int) Math.min(100, Math.round(a.total() * 100.0 / denom));
+                String left = a.appName + " (%" + pct + ")";
                 if (live != null && live.totalSpeed > 0) {
                     left += "  ● " + FormatUtils.formatSpeed(live.totalSpeed);
                 }
-                String right = FormatUtils.formatBytes(a.total()) + " (" + FormatUtils.formatPerMin(a.total() / minsSpan) + ")";
+                String right = FormatUtils.formatBytes(a.total());
                 contentContainer.addView(makeCardRow(left, right,
                         live != null ? "#4ADE80" : "#FFFFFF", "#38BDF8"));
             }
         }
     }
 
-    // --- TAB 3: LOG (With Download .log Export!) ---
+    // --- TAB 3: LOG (Developer / Error / Event Diagnostics) ---
     private void renderLogTab() {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setPadding(0, 4, 0, 8);
+        row1.setPadding(0, dp(2), 0, dp(6));
 
-        Button btnDiag = makeButton("eBPF Teşhis Al", "#0284C7");
+        Button btnDiag = makeButton("Sistem Teşhisi Ekle", "#0284C7");
         btnDiag.setOnClickListener(v -> {
             Intent i = new Intent(this, MonitorService.class);
             i.setAction(MonitorService.ACTION_RUN_DIAG);
             startService(i);
             Toast.makeText(this, "Teşhis alınıyor...", Toast.LENGTH_SHORT).show();
-            contentContainer.postDelayed(this::renderContentOnly, 1500);
+            contentContainer.postDelayed(this::renderContentOnly, 1200);
         });
 
         Button btnExport = makeButton("Download'a Kaydet (.log)", "#16A34A");
@@ -518,7 +585,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         });
 
         LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p1.setMargins(0, 0, 8, 0);
+        p1.setMargins(0, 0, dp(6), 0);
         LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f);
         row1.addView(btnDiag, p1);
         row1.addView(btnExport, p2);
@@ -526,7 +593,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setPadding(0, 0, 0, 10);
+        row2.setPadding(0, 0, 0, dp(8));
 
         Button btnCopy = makeButton("Panoya Kopyala", "#334155");
         btnCopy.setOnClickListener(v -> {
@@ -544,36 +611,35 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         });
 
         LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p3.setMargins(0, 0, 8, 0);
+        p3.setMargins(0, 0, dp(6), 0);
         LinearLayout.LayoutParams p4 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         row2.addView(btnCopy, p3);
         row2.addView(btnClr, p4);
         contentContainer.addView(row2);
 
-        contentContainer.addView(makeSectionHeader("CANLI TEŞHİS LOGLARI"));
+        contentContainer.addView(makeSectionHeader("UYGULAMA OLAY, HATA VE PERFORMANS LOGU"));
         List<String> lines = DebugLog.snapshot();
         if (lines.isEmpty()) {
-            contentContainer.addView(makeCardRow("Henüz log yok. 'eBPF Teşhis Al' butonuna bas.", "", "#64748B", "#64748B"));
+            contentContainer.addView(makeCardRow("Henüz olay/hata kaydı yok.", "", "#64748B", "#64748B"));
         } else {
             TextView tv = new TextView(this);
             StringBuilder sb = new StringBuilder();
             for (String s : lines) sb.append(s).append("\n");
             tv.setText(sb.toString());
             tv.setTextColor(Color.parseColor("#CBD5E1"));
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             tv.setTypeface(Typeface.MONOSPACE);
-            tv.setPadding(18, 16, 18, 16);
+            tv.setPadding(dp(10), dp(10), dp(10), dp(10));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(Color.parseColor("#0F172A"));
-            bg.setCornerRadius(12f);
+            bg.setCornerRadius(dp(10));
             tv.setBackground(bg);
             contentContainer.addView(tv);
         }
     }
 
-    // --- TAB 4: MODERN AYARLAR (Switch + SeekBar + Özel Değer + Anlık Root Toggle) ---
+    // --- TAB 4: AYARLAR ---
     private void renderSettingsTab() {
-        // Card 1: Çalışma Modu & İzinler
         LinearLayout modCard = makeSettingsCard("ÇALIŞMA MODU VE İZİNLER");
         modCard.addView(makeSwitchRow(
                 "Root Modu (Anlık eBPF Takibi)",
@@ -595,7 +661,10 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 hasUsage ? "İzin verildi (Sistem geçmişi aktif)" : "Root'suz geçmiş için dokunup izin ver",
                 hasUsage ? "AÇIK" : "İZİN VER",
                 hasUsage ? "#16A34A" : "#D97706",
-                v -> startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))));
+                v -> {
+                    DebugLog.add("UI", "Kullanim erisimi ayarlari acildi");
+                    startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                }));
 
         modCard.addView(makeSwitchRow(
                 "Bildirim Minimal Penceresi",
@@ -603,11 +672,11 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 Prefs.isNotifOpensPopup(this),
                 checked -> {
                     Prefs.setNotifOpensPopup(this, checked);
+                    DebugLog.add("SET", "Bildirim minimal pencere -> " + checked);
                     notifyServiceRefresh();
                 }));
         contentContainer.addView(modCard);
 
-        // Card 2: Güncelleme Sıklığı (Hazır + SeekBar + Özel)
         LinearLayout intCard = makeSettingsCard("GÜNCELLEME SIKLIĞI");
         int curMs = Prefs.getIntervalMs(this);
         TextView tvIntVal = new TextView(this);
@@ -617,10 +686,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tvIntVal.setTypeface(null, Typeface.BOLD);
         intCard.addView(tvIntVal);
 
-        // Ready presets + Özel
         LinearLayout presets = new LinearLayout(this);
         presets.setOrientation(LinearLayout.HORIZONTAL);
-        presets.setPadding(0, 10, 0, 10);
+        presets.setPadding(0, dp(8), 0, dp(8));
         int[] presetVals = {500, 1000, 2000, 5000};
         String[] presetLbls = {"0.5s", "1s", "2s", "5s"};
         for (int i = 0; i < presetVals.length; i++) {
@@ -628,25 +696,26 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             Button pb = makeGridChip(presetLbls[i], curMs == msVal);
             pb.setOnClickListener(v -> {
                 Prefs.setIntervalMs(this, msVal);
+                DebugLog.add("SET", "Guncelleme sikligi -> " + msVal + "ms");
                 renderContentOnly();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(0, 0, 6, 0);
+            lp.setMargins(0, 0, dp(4), 0);
             presets.addView(pb, lp);
         }
         Button btnCustomInt = makeGridChip("Özel", false);
         btnCustomInt.setOnClickListener(v -> promptNumericValue(
                 "Özel Güncelleme Sıklığı (ms)",
-                "500 ile 60000 ms arası (örn: 750 veya 3000)",
+                "500 ile 60000 ms arası (örn: 750)",
                 Prefs.getIntervalMs(this),
                 val -> {
                     Prefs.setIntervalMs(this, val);
+                    DebugLog.add("SET", "Ozel guncelleme sikligi -> " + val + "ms");
                     renderContentOnly();
                 }));
         presets.addView(btnCustomInt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         intCard.addView(presets);
 
-        // SeekBar: 500ms..10000ms in 100ms steps (0..95)
         SeekBar sbInt = new SeekBar(this);
         sbInt.setMax(95);
         sbInt.setProgress(Math.max(0, Math.min(95, (curMs - 500) / 100)));
@@ -659,15 +728,14 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 tvIntVal.setText("Seçili: " + formatMsLabel(ms));
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                DebugLog.add("SET", "SeekBar guncelleme sikligi -> " + Prefs.getIntervalMs(MainActivity.this) + "ms");
+            }
         });
         intCard.addView(sbInt);
         contentContainer.addView(intCard);
 
-        // Card 3: Ekran Üstü (Overlay) Görünüm — SeekBar + Özel Değer
         LinearLayout ovCard = makeSettingsCard("EKRAN ÜSTÜ GÖSTERGE (OVERLAY)");
-
-        // Font size: 8..24 sp (every single step!)
         int curSp = Prefs.getOverlayTextSp(this);
         LinearLayout spRow = new LinearLayout(this);
         spRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -682,6 +750,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 "Yazı Boyutu (8 - 24 sp)", "Örn: 12", Prefs.getOverlayTextSp(this),
                 val -> {
                     Prefs.setOverlayTextSp(this, val);
+                    DebugLog.add("SET", "Overlay yazi boyutu -> " + val + "sp");
                     notifyServiceRefresh();
                     renderContentOnly();
                 }));
@@ -689,7 +758,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         ovCard.addView(spRow);
 
         SeekBar sbSp = new SeekBar(this);
-        sbSp.setMax(16); // 8..24
+        sbSp.setMax(16);
         sbSp.setProgress(curSp - 8);
         sbSp.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -705,12 +774,11 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         });
         ovCard.addView(sbSp);
 
-        // Alpha: 10..100 % (every single 1% step!)
         int curAlphaPct = Prefs.getOverlayAlphaPct(this);
         LinearLayout alRow = new LinearLayout(this);
         alRow.setOrientation(LinearLayout.HORIZONTAL);
         alRow.setGravity(Gravity.CENTER_VERTICAL);
-        alRow.setPadding(0, 16, 0, 0);
+        alRow.setPadding(0, dp(12), 0, 0);
         TextView tvAl = new TextView(this);
         tvAl.setText("Arka Plan Opaklığı: %" + curAlphaPct);
         tvAl.setTextColor(Color.WHITE);
@@ -721,6 +789,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 "Arka Plan Opaklığı (%10 - %100)", "Örn: 75", Prefs.getOverlayAlphaPct(this),
                 val -> {
                     Prefs.setOverlayAlphaPct(this, val);
+                    DebugLog.add("SET", "Overlay opaklik -> %" + val);
                     notifyServiceRefresh();
                     renderContentOnly();
                 }));
@@ -728,7 +797,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         ovCard.addView(alRow);
 
         SeekBar sbAl = new SeekBar(this);
-        sbAl.setMax(90); // 10..100
+        sbAl.setMax(90);
         sbAl.setProgress(curAlphaPct - 10);
         sbAl.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -745,7 +814,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         ovCard.addView(sbAl);
         contentContainer.addView(ovCard);
 
-        // Card 4: Veritabanı
         LinearLayout dbCard = makeSettingsCard("VERİTABANI");
         Button btnReset = makeButton("Tüm Kayıtlı Verileri Temizle", "#991B1B");
         btnReset.setOnClickListener(v -> {
@@ -754,9 +822,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                     .setMessage("NetSpy'ın yerel veritabanındaki tüm geçmiş silinsin mi?")
                     .setPositiveButton("Sil", (d, w) -> {
                         TrafficDbHelper.get(this).clearAll();
-                        synchronized (MonitorService.appSecondRing) {
-                            MonitorService.appSecondRing.clear();
-                        }
+                        synchronized (MonitorService.appSecondRing) { MonitorService.appSecondRing.clear(); }
                         Toast.makeText(this, "Veritabanı temizlendi", Toast.LENGTH_SHORT).show();
                     })
                     .setNegativeButton("İptal", null)
@@ -783,15 +849,13 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 .setTitle(title)
                 .setView(input)
                 .setPositiveButton("Uygula", (d, w) -> {
-                    try {
-                        cb.onValue(Integer.parseInt(input.getText().toString().trim()));
-                    } catch (Exception ignored) {}
+                    try { cb.onValue(Integer.parseInt(input.getText().toString().trim())); }
+                    catch (Exception ignored) {}
                 })
                 .setNegativeButton("İptal", null)
                 .show();
     }
 
-    // --- EXACT CUSTOM DATE + TIME + SECOND PICKER ---
     private void openCustomDateTimePicker() {
         final Calendar startCal = Calendar.getInstance();
         startCal.setTimeInMillis(customStartMs);
@@ -800,12 +864,11 @@ public class MainActivity extends Activity implements MonitorService.Listener {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(36, 24, 36, 12);
+        box.setPadding(dp(18), dp(12), dp(18), dp(6));
 
-        // Quick preset row
         LinearLayout quick = new LinearLayout(this);
         quick.setOrientation(LinearLayout.HORIZONTAL);
-        quick.setPadding(0, 0, 0, 14);
+        quick.setPadding(0, 0, 0, dp(10));
         int[] qMins = {5, 15, 60};
         String[] qLbls = {"Son 5 Dk", "Son 15 Dk", "Son 1 Saat"};
 
@@ -824,7 +887,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
             etSH.setText(String.format(Locale.US, "%02d", startCal.get(Calendar.HOUR_OF_DAY)));
             etSM.setText(String.format(Locale.US, "%02d", startCal.get(Calendar.MINUTE)));
             etSS.setText(String.format(Locale.US, "%02d", startCal.get(Calendar.SECOND)));
-
             btnEndDate.setText("Tarih: " + dateFmt.format(endCal.getTime()));
             etEH.setText(String.format(Locale.US, "%02d", endCal.get(Calendar.HOUR_OF_DAY)));
             etEM.setText(String.format(Locale.US, "%02d", endCal.get(Calendar.MINUTE)));
@@ -841,7 +903,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                 syncUi.run();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < 2) lp.setMargins(0, 0, 6, 0);
+            if (i < 2) lp.setMargins(0, 0, dp(4), 0);
             quick.addView(qb, lp);
         }
         box.addView(quick);
@@ -852,7 +914,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         lblS.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         box.addView(lblS);
 
-        btnStartDate.setOnClickListener(v -> new DatePickerDialog(this, (dp, y, m, d) -> {
+        btnStartDate.setOnClickListener(v -> new DatePickerDialog(this, (dpv, y, m, d) -> {
             startCal.set(Calendar.YEAR, y);
             startCal.set(Calendar.MONTH, m);
             startCal.set(Calendar.DAY_OF_MONTH, d);
@@ -865,10 +927,10 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         lblE.setText("BİTİŞ (Tarih + Saat:Dakika:Saniye)");
         lblE.setTypeface(null, Typeface.BOLD);
         lblE.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        lblE.setPadding(0, 16, 0, 0);
+        lblE.setPadding(0, dp(10), 0, 0);
         box.addView(lblE);
 
-        btnEndDate.setOnClickListener(v -> new DatePickerDialog(this, (dp, y, m, d) -> {
+        btnEndDate.setOnClickListener(v -> new DatePickerDialog(this, (dpv, y, m, d) -> {
             endCal.set(Calendar.YEAR, y);
             endCal.set(Calendar.MONTH, m);
             endCal.set(Calendar.DAY_OF_MONTH, d);
@@ -886,7 +948,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                     startCal.set(Calendar.HOUR_OF_DAY, parseBound(etSH, 0, 23));
                     startCal.set(Calendar.MINUTE, parseBound(etSM, 0, 59));
                     startCal.set(Calendar.SECOND, parseBound(etSS, 0, 59));
-
                     endCal.set(Calendar.HOUR_OF_DAY, parseBound(etEH, 0, 23));
                     endCal.set(Calendar.MINUTE, parseBound(etEM, 0, 59));
                     endCal.set(Calendar.SECOND, parseBound(etES, 0, 59));
@@ -894,6 +955,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
                     customStartMs = startCal.getTimeInMillis();
                     customEndMs = Math.max(customStartMs + 1000L, endCal.getTimeInMillis());
                     selectedRange = RANGE_CUSTOM;
+                    DebugLog.add("UI", "Ozel aralik -> " + fullFmt.format(new Date(customStartMs)) + " - " + fullFmt.format(new Date(customEndMs)));
                     refreshRangeColors();
                     renderContentOnly();
                 })
@@ -915,9 +977,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(h, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView c1 = new TextView(this); c1.setText(":"); c1.setPadding(6, 0, 6, 0); row.addView(c1);
+        TextView c1 = new TextView(this); c1.setText(":"); c1.setPadding(dp(4), 0, dp(4), 0); row.addView(c1);
         row.addView(m, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView c2 = new TextView(this); c2.setText(":"); c2.setPadding(6, 0, 6, 0); row.addView(c2);
+        TextView c2 = new TextView(this); c2.setText(":"); c2.setPadding(dp(4), 0, dp(4), 0); row.addView(c2);
         row.addView(s, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         return row;
     }
@@ -926,9 +988,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         try {
             int v = Integer.parseInt(et.getText().toString().trim());
             return Math.max(min, Math.min(max, v));
-        } catch (Exception e) {
-            return min;
-        }
+        } catch (Exception e) { return min; }
     }
 
     private void notifyServiceRefresh() {
@@ -944,42 +1004,34 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         Calendar cal = Calendar.getInstance();
         switch (range) {
             case RANGE_SEC:
-            case RANGE_MIN:
-                return new long[]{now - 60_000L, now};
-            case RANGE_HOUR:
-                return new long[]{now - 3600_000L, now};
+            case RANGE_MIN: return new long[]{now - 60_000L, now};
+            case RANGE_HOUR: return new long[]{now - 3600_000L, now};
             case RANGE_DAY:
                 cal.set(Calendar.HOUR_OF_DAY, 0);
                 cal.set(Calendar.MINUTE, 0);
                 cal.set(Calendar.SECOND, 0);
                 return new long[]{cal.getTimeInMillis(), now};
-            case RANGE_WEEK:
-                return new long[]{now - 7L * 24 * 3600_000L, now};
-            case RANGE_MONTH:
-                return new long[]{now - 30L * 24 * 3600_000L, now};
-            case RANGE_YEAR:
-                return new long[]{now - 365L * 24 * 3600_000L, now};
-            case RANGE_CUSTOM:
-                return new long[]{customStartMs, customEndMs};
-            default:
-                return new long[]{now - 24 * 3600_000L, now};
+            case RANGE_WEEK: return new long[]{now - 7L * 24 * 3600_000L, now};
+            case RANGE_MONTH: return new long[]{now - 30L * 24 * 3600_000L, now};
+            case RANGE_YEAR: return new long[]{now - 365L * 24 * 3600_000L, now};
+            case RANGE_CUSTOM: return new long[]{customStartMs, customEndMs};
+            default: return new long[]{now - 24 * 3600_000L, now};
         }
     }
 
-    // --- UI Helpers ---
     private LinearLayout makeSettingsCard(String headerTitle) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(24, 20, 24, 20);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#131B2B"));
-        bg.setCornerRadius(18f);
-        bg.setStroke(1, Color.parseColor("#1E293B"));
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), Color.parseColor("#1E293B"));
         card.setBackground(bg);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = 14;
+        lp.bottomMargin = dp(10);
         card.setLayoutParams(lp);
 
         TextView h = new TextView(this);
@@ -987,7 +1039,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         h.setTextColor(Color.parseColor("#60A5FA"));
         h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         h.setTypeface(null, Typeface.BOLD);
-        h.setPadding(0, 0, 0, 12);
+        h.setPadding(0, 0, 0, dp(8));
         card.addView(h);
         return card;
     }
@@ -996,7 +1048,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, 8, 0, 12);
+        row.setPadding(0, dp(4), 0, dp(8));
 
         LinearLayout textCol = new LinearLayout(this);
         textCol.setOrientation(LinearLayout.VERTICAL);
@@ -1025,7 +1077,7 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, 10, 0, 12);
+        row.setPadding(0, dp(6), 0, dp(8));
         row.setOnClickListener(click);
 
         LinearLayout textCol = new LinearLayout(this);
@@ -1049,10 +1101,10 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         b.setTextColor(Color.WHITE);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         b.setTypeface(null, Typeface.BOLD);
-        b.setPadding(18, 8, 18, 8);
+        b.setPadding(dp(10), dp(4), dp(10), dp(4));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(badgeHex));
-        bg.setCornerRadius(14f);
+        bg.setCornerRadius(dp(10));
         b.setBackground(bg);
         row.addView(b);
         return row;
@@ -1061,17 +1113,16 @@ public class MainActivity extends Activity implements MonitorService.Listener {
     private View makeTotalHighlightCard(String label, long rx, long tx) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(24, 18, 24, 18);
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#172554"));
-        bg.setCornerRadius(16f);
-        bg.setStroke(2, Color.parseColor("#2563EB"));
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), Color.parseColor("#2563EB"));
         box.setBackground(bg);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = 2;
-        lp.bottomMargin = 10;
+        lp.bottomMargin = dp(8);
         box.setLayoutParams(lp);
 
         TextView t1 = new TextView(this);
@@ -1084,9 +1135,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         TextView t2 = new TextView(this);
         t2.setText(FormatUtils.formatBytes(rx + tx));
         t2.setTextColor(Color.WHITE);
-        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         t2.setTypeface(null, Typeface.BOLD);
-        t2.setPadding(0, 4, 0, 2);
+        t2.setPadding(0, dp(2), 0, dp(2));
         box.addView(t2);
 
         TextView t3 = new TextView(this);
@@ -1103,9 +1154,12 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setMinimumHeight(0);
+        b.setMinHeight(0);
+        b.setPadding(dp(8), dp(9), dp(8), dp(9));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(colorHex));
-        bg.setCornerRadius(14f);
+        bg.setCornerRadius(dp(10));
         b.setBackground(bg);
         return b;
     }
@@ -1116,12 +1170,12 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        b.setPadding(2, 12, 2, 12);
+        b.setPadding(dp(2), dp(8), dp(2), dp(8));
         b.setMinimumHeight(0);
         b.setMinHeight(0);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(active ? "#0284C7" : "#1E293B"));
-        bg.setCornerRadius(12f);
+        bg.setCornerRadius(dp(9));
         b.setBackground(bg);
         return b;
     }
@@ -1131,13 +1185,13 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         b.setText(text);
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        b.setPadding(6, 10, 6, 10);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        b.setPadding(dp(3), dp(6), dp(3), dp(6));
         b.setMinimumHeight(0);
         b.setMinHeight(0);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(active ? "#2563EB" : "#1E293B"));
-        bg.setCornerRadius(12f);
+        bg.setCornerRadius(dp(8));
         b.setBackground(bg);
         return b;
     }
@@ -1146,9 +1200,9 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.parseColor("#94A3B8"));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         tv.setTypeface(null, Typeface.BOLD);
-        tv.setPadding(0, 10, 0, 6);
+        tv.setPadding(0, dp(6), 0, dp(4));
         return tv;
     }
 
@@ -1157,14 +1211,14 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         tv.setText(text);
         tv.setTextColor(Color.parseColor("#CBD5E1"));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setPadding(20, 14, 20, 14);
+        tv.setPadding(dp(10), dp(8), dp(10), dp(8));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#172554"));
-        bg.setCornerRadius(14f);
+        bg.setCornerRadius(dp(10));
         tv.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = 10;
+        lp.bottomMargin = dp(6);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -1173,22 +1227,22 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(20, 14, 20, 14);
+        row.setPadding(dp(12), dp(9), dp(12), dp(9));
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#141B29"));
-        bg.setCornerRadius(14f);
+        bg.setCornerRadius(dp(10));
         row.setBackground(bg);
 
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rlp.bottomMargin = 7;
+        rlp.bottomMargin = dp(5);
         row.setLayoutParams(rlp);
 
         TextView tvL = new TextView(this);
         tvL.setText(left);
         tvL.setTextColor(Color.parseColor(leftHex));
-        tvL.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvL.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         row.addView(tvL, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         if (!right.isEmpty()) {
@@ -1223,7 +1277,6 @@ public class MainActivity extends Activity implements MonitorService.Listener {
         liveAppMap.clear();
         for (MonitorService.AppTraffic a : activeApps) liveAppMap.put(a.uid, a);
 
-        // Live refresh on data tabs (never interrupts Settings sliders or Switches!)
         if (currentTab == TAB_LIVE || currentTab == TAB_NET || currentTab == TAB_APPS || currentTab == TAB_LOG) {
             renderContentOnly();
         }

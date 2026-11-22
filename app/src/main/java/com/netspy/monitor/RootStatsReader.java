@@ -43,10 +43,27 @@ public class RootStatsReader {
                 }
             }
         } catch (Exception e) {
-            DebugLog.add("ROOT", "su acma hatasi: " + e.getMessage());
+            DebugLog.err("ROOT", "su shell acma hatasi", e);
             close();
         }
         return false;
+    }
+
+    public static void collapseStatusBarAsync() {
+        new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            Process p = null;
+            try {
+                p = Runtime.getRuntime().exec(new String[]{"su", "-c", "cmd statusbar collapse"});
+                int code = p.waitFor();
+                long dt = System.currentTimeMillis() - t0;
+                DebugLog.add("SHADE", "cmd statusbar collapse -> kod=" + code + " (" + dt + "ms)");
+            } catch (Exception e) {
+                DebugLog.err("SHADE", "Bildirim paneli kapatma hatasi", e);
+            } finally {
+                if (p != null) p.destroy();
+            }
+        }, "ShadeCollapse").start();
     }
 
     public synchronized Map<Integer, UidBytes> readStats() {
@@ -55,9 +72,7 @@ public class RootStatsReader {
         Map<Integer, long[]> abMap = new HashMap<>();
 
         if (suProcess == null || stdin == null || stdout == null) {
-            if (!open()) {
-                return null;
-            }
+            if (!open()) return null;
         }
         try {
             stdin.writeBytes("dumpsys netstats; echo " + END_MARKER + "\n");
@@ -67,9 +82,7 @@ public class RootStatsReader {
             boolean seenData = false;
             String line;
             while ((line = stdout.readLine()) != null) {
-                if (line.equals(END_MARKER)) {
-                    break;
-                }
+                if (line.equals(END_MARKER)) break;
                 String trimmed = line.trim();
 
                 if (trimmed.equals("mAppUidStatsMap:")) {
@@ -86,7 +99,6 @@ public class RootStatsReader {
                 }
 
                 if (section == 0) continue;
-
                 if (trimmed.isEmpty()) {
                     if (seenData) section = 0;
                     continue;
@@ -116,12 +128,8 @@ public class RootStatsReader {
                                 long rx = Long.parseLong(parts[5]);
                                 long tx = Long.parseLong(parts[7]);
                                 long[] cur = abMap.get(uid);
-                                if (cur == null) {
-                                    cur = new long[]{0L, 0L};
-                                    abMap.put(uid, cur);
-                                }
-                                cur[0] += rx;
-                                cur[1] += tx;
+                                if (cur == null) { cur = new long[]{0L, 0L}; abMap.put(uid, cur); }
+                                cur[0] += rx; cur[1] += tx;
                                 seenData = true;
                             } catch (NumberFormatException ignored) {}
                         }
@@ -132,12 +140,8 @@ public class RootStatsReader {
                                 long rx = Long.parseLong(parts[4]);
                                 long tx = Long.parseLong(parts[6]);
                                 long[] cur = abMap.get(uid);
-                                if (cur == null) {
-                                    cur = new long[]{0L, 0L};
-                                    abMap.put(uid, cur);
-                                }
-                                cur[0] += rx;
-                                cur[1] += tx;
+                                if (cur == null) { cur = new long[]{0L, 0L}; abMap.put(uid, cur); }
+                                cur[0] += rx; cur[1] += tx;
                                 seenData = true;
                             } catch (NumberFormatException ignored) {}
                         }
@@ -148,6 +152,9 @@ public class RootStatsReader {
             lastAppMapCount = appMap.size();
             lastStatsABCount = abMap.size();
             lastReadDurationMs = System.currentTimeMillis() - t0;
+            if (lastReadDurationMs > 180) {
+                DebugLog.warn("ROOT", "eBPF okuma yavas surdu: " + lastReadDurationMs + "ms");
+            }
 
             for (Map.Entry<Integer, long[]> e : abMap.entrySet()) {
                 int uid = e.getKey();
@@ -162,7 +169,7 @@ public class RootStatsReader {
             }
             return appMap;
         } catch (Exception e) {
-            DebugLog.add("ROOT", "readStats hatasi: " + e.getMessage());
+            DebugLog.err("ROOT", "readStats okuma hatasi", e);
             close();
             return null;
         }
@@ -171,15 +178,11 @@ public class RootStatsReader {
     public synchronized String runRawDiagnostic() {
         StringBuilder sb = new StringBuilder();
         if (suProcess == null || stdin == null || stdout == null) {
-            if (!open()) {
-                return "Root yetkisi yok, ham teshis alinamadi.";
-            }
+            if (!open()) return "Root yetkisi yok, ham teshis alinamadi.";
         }
         try {
             String cmd = "echo '=== mAppUidStatsMap ==='; " +
-                    "dumpsys netstats | grep -A 10 'mAppUidStatsMap:' | tail -n 10; " +
-                    "echo '=== mStatsMapA ==='; " +
-                    "dumpsys netstats | grep -A 8 'mStatsMapA:' | tail -n 8; " +
+                    "dumpsys netstats | grep -A 8 'mAppUidStatsMap:' | tail -n 8; " +
                     "echo " + END_MARKER + "\n";
             stdin.writeBytes(cmd);
             stdin.flush();
@@ -205,20 +208,10 @@ public class RootStatsReader {
 
     public synchronized void close() {
         try {
-            if (stdin != null) {
-                stdin.writeBytes("exit\n");
-                stdin.flush();
-                stdin.close();
-            }
+            if (stdin != null) { stdin.writeBytes("exit\n"); stdin.flush(); stdin.close(); }
         } catch (Exception ignored) {}
-        try {
-            if (stdout != null) stdout.close();
-        } catch (Exception ignored) {}
-        try {
-            if (suProcess != null) suProcess.destroy();
-        } catch (Exception ignored) {}
-        stdin = null;
-        stdout = null;
-        suProcess = null;
+        try { if (stdout != null) stdout.close(); } catch (Exception ignored) {}
+        try { if (suProcess != null) suProcess.destroy(); } catch (Exception ignored) {}
+        stdin = null; stdout = null; suProcess = null;
     }
 }

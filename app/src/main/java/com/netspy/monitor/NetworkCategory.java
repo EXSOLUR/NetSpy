@@ -79,30 +79,12 @@ public class NetworkCategory {
         boolean hasBt = false;
         boolean hasWired = false;
 
-        Network activeNet = cm.getActiveNetwork();
-        if (activeNet != null) {
-            NetworkCapabilities cap = cm.getNetworkCapabilities(activeNet);
-            if (cap != null) {
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) hasVpn = true;
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true;
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasMobile = true;
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) hasBt = true;
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) hasWired = true;
-                if (Build.VERSION.SDK_INT >= 31 && cap.hasTransport(NetworkCapabilities.TRANSPORT_USB)) {
-                    hasWired = true;
-                }
-            }
-        }
-
-        Network[] all = cm.getAllNetworks();
-        if (all != null) {
-            for (Network n : all) {
-                NetworkCapabilities cap = cm.getNetworkCapabilities(n);
-                if (cap == null) continue;
-                boolean internet = cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
-                if (cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    hasVpn = true;
-                } else if (internet) {
+        try {
+            Network activeNet = cm.getActiveNetwork();
+            if (activeNet != null) {
+                NetworkCapabilities cap = cm.getNetworkCapabilities(activeNet);
+                if (cap != null) {
+                    if (cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) hasVpn = true;
                     if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true;
                     if (cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasMobile = true;
                     if (cap.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) hasBt = true;
@@ -112,6 +94,28 @@ public class NetworkCategory {
                     }
                 }
             }
+
+            Network[] all = cm.getAllNetworks();
+            if (all != null) {
+                for (Network n : all) {
+                    NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+                    if (cap == null) continue;
+                    boolean internet = cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                    if (cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        hasVpn = true;
+                    } else if (internet) {
+                        if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true;
+                        if (cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasMobile = true;
+                        if (cap.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) hasBt = true;
+                        if (cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) hasWired = true;
+                        if (Build.VERSION.SDK_INT >= 31 && cap.hasTransport(NetworkCapabilities.TRANSPORT_USB)) {
+                            hasWired = true;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            DebugLog.err("NET", "Ag tespiti hatasi", e);
         }
 
         StringBuilder label = new StringBuilder();
@@ -137,13 +141,8 @@ public class NetworkCategory {
             else label.append("VPN");
         }
 
-        if (!cats.isEmpty()) {
-            cats.add(TOTAL);
-        }
-
-        if (label.length() == 0) {
-            label.append("Bağlantı Yok");
-        }
+        if (!cats.isEmpty()) cats.add(TOTAL);
+        if (label.length() == 0) label.append("Bağlantı Yok");
 
         return new ActiveState(cats, label.toString(), hasVpn, hasWifi, hasMobile);
     }

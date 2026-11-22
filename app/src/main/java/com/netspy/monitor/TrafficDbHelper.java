@@ -50,8 +50,8 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
 
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_net_bucket ON net_usage(bucket_min)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_app_bucket ON app_usage(bucket_min)");
-
         createSecondTables(db);
+        DebugLog.add("DB", "Veritabani olusturuldu (v" + DB_VERSION + ")");
     }
 
     private void createSecondTables(SQLiteDatabase db) {
@@ -77,9 +77,9 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Non-destructive upgrade: keep existing minute/day/month data!
         if (oldVersion < 2) {
             createSecondTables(db);
+            DebugLog.add("DB", "Veritabani yukseltildi: v" + oldVersion + " -> v" + newVersion);
         }
     }
 
@@ -125,7 +125,6 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             for (String cat : categories) {
-                // Minute bucket
                 db.execSQL("UPDATE net_usage SET rx = rx + ?, tx = tx + ? WHERE bucket_min = ? AND category = ?",
                         new Object[]{rx, tx, bucketMin, cat});
                 Cursor c = db.rawQuery("SELECT changes()", null);
@@ -140,7 +139,6 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
                     db.insertWithOnConflict("net_usage", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
                 }
 
-                // Second precision bucket (kept for 48h)
                 db.execSQL("UPDATE sec_net_usage SET rx = rx + ?, tx = tx + ? WHERE ts_sec = ? AND category = ?",
                         new Object[]{rx, tx, tsSec, cat});
                 Cursor c2 = db.rawQuery("SELECT changes()", null);
@@ -157,6 +155,8 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
             }
             pruneOldSecondsIfNeeded(db, nowMs);
             db.setTransactionSuccessful();
+        } catch (Exception e) {
+            DebugLog.err("DB", "recordNetwork yazma hatasi", e);
         } finally {
             db.endTransaction();
         }
@@ -190,7 +190,6 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
                         db.insertWithOnConflict("app_usage", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
                     }
 
-                    // Second precision
                     db.execSQL("UPDATE sec_app_usage SET rx = rx + ?, tx = tx + ?, app_name = ? " +
                                     "WHERE ts_sec = ? AND uid = ? AND category = ?",
                             new Object[]{a.deltaRx, a.deltaTx, a.name, tsSec, a.uid, cat});
@@ -210,6 +209,8 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
                 }
             }
             db.setTransactionSuccessful();
+        } catch (Exception e) {
+            DebugLog.err("DB", "recordApps yazma hatasi", e);
         } finally {
             db.endTransaction();
         }
@@ -225,114 +226,118 @@ public class TrafficDbHelper extends SQLiteOpenHelper {
 
     public synchronized Map<String, BytesPair> queryNetworkTotals(long startMs, long endMs, boolean exactSeconds) {
         Map<String, BytesPair> map = new HashMap<>();
-        SQLiteDatabase db = getReadableDatabase();
-        if (exactSeconds && (endMs - startMs) <= 48L * 3600_000L) {
-            long sSec = startMs / 1000L;
-            long eSec = endMs / 1000L;
-            Cursor c = db.rawQuery(
-                    "SELECT category, SUM(rx), SUM(tx) FROM sec_net_usage WHERE ts_sec >= ? AND ts_sec <= ? GROUP BY category",
-                    new String[]{String.valueOf(sSec), String.valueOf(eSec)}
-            );
-            while (c.moveToNext()) {
-                map.put(c.getString(0), new BytesPair(c.getLong(1), c.getLong(2)));
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            if (exactSeconds && (endMs - startMs) <= 48L * 3600_000L) {
+                long sSec = startMs / 1000L;
+                long eSec = endMs / 1000L;
+                Cursor c = db.rawQuery(
+                        "SELECT category, SUM(rx), SUM(tx) FROM sec_net_usage WHERE ts_sec >= ? AND ts_sec <= ? GROUP BY category",
+                        new String[]{String.valueOf(sSec), String.valueOf(eSec)}
+                );
+                while (c.moveToNext()) map.put(c.getString(0), new BytesPair(c.getLong(1), c.getLong(2)));
+                c.close();
+                if (!map.isEmpty()) return map;
             }
-            c.close();
-            if (!map.isEmpty()) return map;
-        }
 
-        long startMin = startMs / 60000L;
-        long endMin = endMs / 60000L;
-        Cursor c = db.rawQuery(
-                "SELECT category, SUM(rx), SUM(tx) FROM net_usage WHERE bucket_min >= ? AND bucket_min <= ? GROUP BY category",
-                new String[]{String.valueOf(startMin), String.valueOf(endMin)}
-        );
-        while (c.moveToNext()) {
-            map.put(c.getString(0), new BytesPair(c.getLong(1), c.getLong(2)));
+            long startMin = startMs / 60000L;
+            long endMin = endMs / 60000L;
+            Cursor c = db.rawQuery(
+                    "SELECT category, SUM(rx), SUM(tx) FROM net_usage WHERE bucket_min >= ? AND bucket_min <= ? GROUP BY category",
+                    new String[]{String.valueOf(startMin), String.valueOf(endMin)}
+            );
+            while (c.moveToNext()) map.put(c.getString(0), new BytesPair(c.getLong(1), c.getLong(2)));
+            c.close();
+        } catch (Exception e) {
+            DebugLog.err("DB", "queryNetworkTotals okuma hatasi", e);
         }
-        c.close();
         return map;
     }
 
     public synchronized BytesPair queryDeviceTotal(long startMs, long endMs, boolean exactSeconds) {
         Map<String, BytesPair> map = queryNetworkTotals(startMs, endMs, exactSeconds);
         BytesPair explicitTotal = map.get(NetworkCategory.TOTAL);
-        if (explicitTotal != null && explicitTotal.total() > 0) {
-            return explicitTotal;
-        }
+        if (explicitTotal != null && explicitTotal.total() > 0) return explicitTotal;
+
         long rx = 0, tx = 0;
         String[] baseCats = {NetworkCategory.MOBILE, NetworkCategory.WIFI, NetworkCategory.BLUETOOTH, NetworkCategory.WIRED};
         for (String cat : baseCats) {
             BytesPair bp = map.get(cat);
-            if (bp != null) {
-                rx += bp.rx;
-                tx += bp.tx;
-            }
+            if (bp != null) { rx += bp.rx; tx += bp.tx; }
         }
         return new BytesPair(rx, tx);
     }
 
     public synchronized List<AppSummary> queryAppTotals(long startMs, long endMs, String categoryFilter, boolean exactSeconds) {
         List<AppSummary> list = new ArrayList<>();
-        SQLiteDatabase db = getReadableDatabase();
+        try {
+            SQLiteDatabase db = getReadableDatabase();
+            if (exactSeconds && (endMs - startMs) <= 48L * 3600_000L) {
+                long sSec = startMs / 1000L;
+                long eSec = endMs / 1000L;
+                Cursor c;
+                if (categoryFilter == null || categoryFilter.equals("ALL")) {
+                    c = db.rawQuery(
+                            "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(ts_sec)*1000 FROM (" +
+                                    "SELECT ts_sec, uid, MAX(app_name) AS app_name, MAX(rx) AS rx, MAX(tx) AS tx " +
+                                    "FROM sec_app_usage WHERE ts_sec >= ? AND ts_sec <= ? GROUP BY ts_sec, uid" +
+                                    ") GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
+                            new String[]{String.valueOf(sSec), String.valueOf(eSec)}
+                    );
+                } else {
+                    c = db.rawQuery(
+                            "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(ts_sec)*1000 " +
+                                    "FROM sec_app_usage WHERE ts_sec >= ? AND ts_sec <= ? AND category = ? " +
+                                    "GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
+                            new String[]{String.valueOf(sSec), String.valueOf(eSec), categoryFilter}
+                    );
+                }
+                while (c.moveToNext()) {
+                    list.add(new AppSummary(c.getInt(0), c.getString(1), c.getLong(2), c.getLong(3), c.getLong(4)));
+                }
+                c.close();
+                if (!list.isEmpty()) return list;
+            }
 
-        if (exactSeconds && (endMs - startMs) <= 48L * 3600_000L) {
-            long sSec = startMs / 1000L;
-            long eSec = endMs / 1000L;
+            long startMin = startMs / 60000L;
+            long endMin = endMs / 60000L;
             Cursor c;
             if (categoryFilter == null || categoryFilter.equals("ALL")) {
                 c = db.rawQuery(
-                        "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(ts_sec)*1000 FROM (" +
-                                "SELECT ts_sec, uid, MAX(app_name) AS app_name, MAX(rx) AS rx, MAX(tx) AS tx " +
-                                "FROM sec_app_usage WHERE ts_sec >= ? AND ts_sec <= ? GROUP BY ts_sec, uid" +
+                        "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) FROM (" +
+                                "SELECT bucket_min, uid, MAX(app_name) AS app_name, MAX(rx) AS rx, MAX(tx) AS tx, MAX(last_seen) AS last_seen " +
+                                "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? GROUP BY bucket_min, uid" +
                                 ") GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
-                        new String[]{String.valueOf(sSec), String.valueOf(eSec)}
+                        new String[]{String.valueOf(startMin), String.valueOf(endMin)}
                 );
             } else {
                 c = db.rawQuery(
-                        "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(ts_sec)*1000 " +
-                                "FROM sec_app_usage WHERE ts_sec >= ? AND ts_sec <= ? AND category = ? " +
+                        "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) " +
+                                "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? AND category = ? " +
                                 "GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
-                        new String[]{String.valueOf(sSec), String.valueOf(eSec), categoryFilter}
+                        new String[]{String.valueOf(startMin), String.valueOf(endMin), categoryFilter}
                 );
             }
             while (c.moveToNext()) {
                 list.add(new AppSummary(c.getInt(0), c.getString(1), c.getLong(2), c.getLong(3), c.getLong(4)));
             }
             c.close();
-            if (!list.isEmpty()) return list;
+        } catch (Exception e) {
+            DebugLog.err("DB", "queryAppTotals okuma hatasi", e);
         }
-
-        long startMin = startMs / 60000L;
-        long endMin = endMs / 60000L;
-        Cursor c;
-        if (categoryFilter == null || categoryFilter.equals("ALL")) {
-            c = db.rawQuery(
-                    "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) FROM (" +
-                            "SELECT bucket_min, uid, MAX(app_name) AS app_name, MAX(rx) AS rx, MAX(tx) AS tx, MAX(last_seen) AS last_seen " +
-                            "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? GROUP BY bucket_min, uid" +
-                            ") GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
-                    new String[]{String.valueOf(startMin), String.valueOf(endMin)}
-            );
-        } else {
-            c = db.rawQuery(
-                    "SELECT uid, MAX(app_name), SUM(rx), SUM(tx), MAX(last_seen) " +
-                            "FROM app_usage WHERE bucket_min >= ? AND bucket_min <= ? AND category = ? " +
-                            "GROUP BY uid ORDER BY (SUM(rx) + SUM(tx)) DESC LIMIT 120",
-                    new String[]{String.valueOf(startMin), String.valueOf(endMin), categoryFilter}
-            );
-        }
-        while (c.moveToNext()) {
-            list.add(new AppSummary(c.getInt(0), c.getString(1), c.getLong(2), c.getLong(3), c.getLong(4)));
-        }
-        c.close();
         return list;
     }
 
     public synchronized void clearAll() {
-        SQLiteDatabase db = getWritableDatabase();
-        db.execSQL("DELETE FROM net_usage");
-        db.execSQL("DELETE FROM app_usage");
-        db.execSQL("DELETE FROM sec_net_usage");
-        db.execSQL("DELETE FROM sec_app_usage");
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            db.execSQL("DELETE FROM net_usage");
+            db.execSQL("DELETE FROM app_usage");
+            db.execSQL("DELETE FROM sec_net_usage");
+            db.execSQL("DELETE FROM sec_app_usage");
+            DebugLog.add("DB", "Tum veritabani tablolari temizlendi");
+        } catch (Exception e) {
+            DebugLog.err("DB", "clearAll hatasi", e);
+        }
     }
 }

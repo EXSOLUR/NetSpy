@@ -28,6 +28,7 @@ public class UsageStatsHelper {
             );
             return mode == AppOpsManager.MODE_ALLOWED;
         } catch (Exception e) {
+            DebugLog.err("PERM", "Usage permission kontrol hatasi", e);
             return false;
         }
     }
@@ -47,11 +48,8 @@ public class UsageStatsHelper {
         if (nsm == null) return result;
 
         Map<Integer, long[]> map = new HashMap<>();
-
-        boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.WIFI);
-        boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.MOBILE);
+        boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL") || categoryFilter.equals(NetworkCategory.WIFI);
+        boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL") || categoryFilter.equals(NetworkCategory.MOBILE);
 
         if (queryWifi) collectType(nsm, ConnectivityManager.TYPE_WIFI, startMs, endMs, map);
         if (queryMobile) collectType(nsm, ConnectivityManager.TYPE_MOBILE, startMs, endMs, map);
@@ -82,10 +80,8 @@ public class UsageStatsHelper {
         if (nsm == null) return new TrafficDbHelper.BytesPair(0, 0);
 
         long rx = 0, tx = 0;
-        boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.WIFI);
-        boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL")
-                || categoryFilter.equals(NetworkCategory.MOBILE);
+        boolean queryWifi = categoryFilter == null || categoryFilter.equals("ALL") || categoryFilter.equals(NetworkCategory.WIFI);
+        boolean queryMobile = categoryFilter == null || categoryFilter.equals("ALL") || categoryFilter.equals(NetworkCategory.MOBILE);
 
         try {
             if (queryWifi) {
@@ -96,7 +92,9 @@ public class UsageStatsHelper {
                 NetworkStats.Bucket b = nsm.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, null, startMs, endMs);
                 if (b != null) { rx += b.getRxBytes(); tx += b.getTxBytes(); }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            DebugLog.err("SYSSTATS", "querySystemDeviceTotal hatasi", e);
+        }
         return new TrafficDbHelper.BytesPair(rx, tx);
     }
 
@@ -110,14 +108,12 @@ public class UsageStatsHelper {
                 stats.getNextBucket(bucket);
                 int uid = bucket.getUid();
                 long[] cur = map.get(uid);
-                if (cur == null) {
-                    cur = new long[]{0L, 0L};
-                    map.put(uid, cur);
-                }
+                if (cur == null) { cur = new long[]{0L, 0L}; map.put(uid, cur); }
                 cur[0] += bucket.getRxBytes();
                 cur[1] += bucket.getTxBytes();
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            DebugLog.err("SYSSTATS", "collectType hatasi (type=" + type + ")", e);
         } finally {
             if (stats != null) stats.close();
         }

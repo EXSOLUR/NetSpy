@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -35,7 +36,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -50,8 +50,8 @@ public class MonitorService extends Service {
     public static final String ACTION_SHOW_POPUP_OVERLAY = "com.netspy.SHOW_POPUP_OVERLAY";
     public static final String ACTION_RUN_DIAG = "com.netspy.RUN_DIAG";
 
-    private static final String CHANNEL_ID = "netspy_v4_channel";
-    private static final int NOTIF_ID = 4001;
+    private static final String CHANNEL_ID = "netspy_v5_channel";
+    private static final int NOTIF_ID = 5001;
 
     public static volatile boolean isRunning = false;
     public static volatile boolean overlayEnabled = false;
@@ -105,7 +105,7 @@ public class MonitorService extends Service {
         public final String name;
         public final long rx60;
         public final long tx60;
-        public final long liveSpeed; // >0 if still active right now
+        public final long liveSpeed;
 
         public LastMinApp(int uid, String name, long rx60, long tx60, long liveSpeed) {
             this.uid = uid;
@@ -120,7 +120,6 @@ public class MonitorService extends Service {
         }
     }
 
-    // In-memory 60-second ring buffer for ZERO-LAG popup & Saniyelik App tab
     public static final LinkedList<AppSecondRecord> appSecondRing = new LinkedList<>();
 
     public interface Listener {
@@ -135,7 +134,7 @@ public class MonitorService extends Service {
     private long prevTotalRx = -1;
     private long prevTotalTx = -1;
     private long prevTimestamp = 0;
-    private int tickCounter = 0;
+    private String lastLoggedNetLabel = "";
 
     private Thread workerThread;
     private volatile boolean keepWorking = false;
@@ -146,16 +145,17 @@ public class MonitorService extends Service {
     private NotificationManager notifManager;
     private WindowManager windowManager;
 
+    // Small speed overlay + drag lock
     private TextView overlayView;
     private WindowManager.LayoutParams overlayParams;
+    private volatile boolean isOverlayDragging = false;
 
-    // Zero-lag floating popup overlay
+    // Side-by-side compact floating popup overlay
     private View popupOverlayRoot;
     private TextView popupTvSpeed;
-    private TextView popupTvNet;
-    private TextView popupTvToday;
-    private LinearLayout popupLastMinBox;
-    private LinearLayout popupTodayAppsBox;
+    private TextView popupTvMeta;
+    private LinearLayout popupLeftColBox;
+    private LinearLayout popupRightColBox;
     private long lastTodayBgFetchMs = 0;
     private long cachedTodayTotalBytes = 0;
     private List<TrafficDbHelper.AppSummary> cachedTodayApps = Collections.emptyList();
@@ -163,11 +163,12 @@ public class MonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        DebugLog.installCrashHandler();
         mainHandler = new Handler(Looper.getMainLooper());
         notifManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createChannel();
-        DebugLog.add("SVC", "MonitorService olusturuldu (v4.0)");
+        DebugLog.add("SVC", "MonitorService olusturuldu (v5.0)");
     }
 
     @Override
@@ -175,16 +176,22 @@ public class MonitorService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
 
         if (ACTION_STOP.equals(action)) {
-            DebugLog.add("SVC", "Servis durduruldu");
+            DebugLog.add("SVC", "Kullanici servisi durdurdu");
             stopMonitoring();
             stopSelf();
             return START_NOT_STICKY;
         }
 
         if (ACTION_SHOW_POPUP_OVERLAY.equals(action)) {
+            DebugLog.add("NOTIF", "Bildirime dokunuldu -> popup tetiklendi (root=" + rootActive + ")");
+            if (rootActive || Prefs.isRootMode(this)) {
+                // Immediately collapse notification shade so user doesn't get stuck!
+                RootStatsReader.collapseStatusBarAsync();
+            }
             if (Settings.canDrawOverlays(this)) {
                 mainHandler.post(this::togglePopupOverlay);
             } else {
+                DebugLog.warn("PERM", "Overlay izni yok, PopupActivity fallback aciliyor");
                 Intent fallback = new Intent(this, PopupActivity.class);
                 fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(fallback);
@@ -201,9 +208,11 @@ public class MonitorService extends Service {
             if (overlayEnabled) {
                 hideOverlay();
                 Prefs.setOverlayEnabled(this, false);
+                DebugLog.add("OVERLAY", "Ekran ustu gosterge kapatildi");
             } else {
                 showOverlay();
                 Prefs.setOverlayEnabled(this, true);
+                DebugLog.add("OVERLAY", "Ekran ustu gosterge acildi");
             }
             if (!isRunning) startMonitoring();
             return START_STICKY;
@@ -211,7 +220,7 @@ public class MonitorService extends Service {
 
         if (ACTION_TOGGLE_ROOT_INSTANT.equals(action)) {
             rootModeDirty = true;
-            DebugLog.add("SVC", "Root modu anlik degistirildi -> " + Prefs.isRootMode(this));
+            DebugLog.add("SET", "Root modu anlik degistirildi -> " + Prefs.isRootMode(this));
             if (workerThread != null) workerThread.interrupt();
             return START_STICKY;
         }
@@ -234,17 +243,15 @@ public class MonitorService extends Service {
     }
 
     private void collectDiagnostics() {
-        DebugLog.add("DIAG", "--- TESHIS BASLADI (v4.0) ---");
+        DebugLog.add("DIAG", "--- MANUEL TESHIS (v5.0) ---");
         NetworkCategory.ActiveState ns = NetworkCategory.detect(this);
-        DebugLog.add("DIAG", "Ag: " + ns.displayLabel + " | cats=" + ns.categories
-                + " | vpn=" + ns.hasVpn + " wifi=" + ns.hasWifi + " mob=" + ns.hasMobile);
-        DebugLog.add("DIAG", "RootPref=" + Prefs.isRootMode(this) + " rootActive=" + rootActive
-                + " intervalMs=" + Prefs.getIntervalMs(this)
-                + " usagePerm=" + UsageStatsHelper.hasUsagePermission(this)
-                + " overlayPerm=" + Settings.canDrawOverlays(this));
+        DebugLog.add("DIAG", "Ag=" + ns.displayLabel + " cats=" + ns.categories
+                + " | RootPref=" + Prefs.isRootMode(this) + " rootActive=" + rootActive
+                + " | UsagePerm=" + UsageStatsHelper.hasUsagePermission(this)
+                + " OverlayPerm=" + Settings.canDrawOverlays(this));
         DebugLog.add("DIAG", "eBPF: mAppUidStatsMap=" + RootStatsReader.lastAppMapCount
                 + " mStatsMapA/B=" + RootStatsReader.lastStatsABCount
-                + " okuma=" + RootStatsReader.lastReadDurationMs + "ms");
+                + " sonOkuma=" + RootStatsReader.lastReadDurationMs + "ms");
 
         RootStatsReader diagReader = new RootStatsReader();
         String raw = diagReader.runRawDiagnostic();
@@ -258,10 +265,14 @@ public class MonitorService extends Service {
     private void startMonitoring() {
         isRunning = true;
         Notification notif = buildNotification("NetSpy başlatılıyor...", "Ağ sayaçları hazırlanıyor");
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIF_ID, notif);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, notif);
+            }
+        } catch (Exception e) {
+            DebugLog.err("SVC", "startForeground hatasi", e);
         }
         keepWorking = true;
         rootModeDirty = true;
@@ -269,8 +280,7 @@ public class MonitorService extends Service {
         prevTotalRx = -1;
         prevTotalTx = -1;
         prevTimestamp = 0;
-        tickCounter = 0;
-        workerThread = new Thread(this::monitorLoop, "NetSpyWorkerV4");
+        workerThread = new Thread(this::monitorLoop, "NetSpyWorkerV5");
         workerThread.start();
     }
 
@@ -307,6 +317,7 @@ public class MonitorService extends Service {
                     reader = null;
                     rootActive = false;
                     statusMessage = "Root'suz Mod (İzin alınamadı)";
+                    DebugLog.warn("ROOT", "Root izni alinamadi, Root'suz moda dusuldu");
                 }
             }
         } else {
@@ -318,7 +329,7 @@ public class MonitorService extends Service {
             prevRootStats = null;
             statusMessage = "Root'suz Mod";
         }
-        DebugLog.add("LOOP", "Aktif mod: " + statusMessage);
+        DebugLog.add("SVC", "Calisma modu guncellendi: " + statusMessage);
     }
 
     private void monitorLoop() {
@@ -330,6 +341,10 @@ public class MonitorService extends Service {
             long now = System.currentTimeMillis();
             NetworkCategory.ActiveState netState = NetworkCategory.detect(this);
             currentNetLabel = netState.displayLabel;
+            if (!currentNetLabel.equals(lastLoggedNetLabel)) {
+                lastLoggedNetLabel = currentNetLabel;
+                DebugLog.add("NET", "Aktif ag degisti -> " + currentNetLabel + " " + netState.categories);
+            }
 
             long totalRxSpeed = 0;
             long totalTxSpeed = 0;
@@ -386,18 +401,6 @@ public class MonitorService extends Service {
                         totalRxSpeed = Math.round(sumAppRx / dtSec);
                         totalTxSpeed = Math.round(sumAppTx / dtSec);
                     }
-
-                    tickCounter++;
-                    if (tickCounter == 2 || tickCounter % 20 == 0) {
-                        String topInfo = activeApps.isEmpty() ? "yok"
-                                : activeApps.get(0).name + "(" + FormatUtils.formatSpeed(activeApps.get(0).totalSpeed) + ")";
-                        DebugLog.add("TICK", "Ag=" + netState.displayLabel
-                                + " Top=" + topInfo
-                                + " Aktif=" + activeApps.size()
-                                + " Sys=" + FormatUtils.formatSpeed(totalRxSpeed + totalTxSpeed)
-                                + " eBPF=" + RootStatsReader.lastAppMapCount + "/" + RootStatsReader.lastStatsABCount
-                                + " (" + RootStatsReader.lastReadDurationMs + "ms)");
-                    }
                 }
                 if (current != null) prevRootStats = current;
             }
@@ -410,7 +413,6 @@ public class MonitorService extends Service {
                     db.recordApps(now, netState.categories, activeApps);
                 }
 
-                // Update 60-second in-memory app ring
                 synchronized (appSecondRing) {
                     if (!activeApps.isEmpty()) {
                         for (AppTraffic a : activeApps) {
@@ -447,7 +449,6 @@ public class MonitorService extends Service {
                 Thread.sleep(sleepMs);
             } catch (InterruptedException e) {
                 if (!keepWorking) break;
-                // Otherwise woken up by instant root toggle -> loop immediately
             }
         }
     }
@@ -461,10 +462,7 @@ public class MonitorService extends Service {
             for (AppSecondRecord r : appSecondRing) {
                 if (r.timeMs < cutoff || r.uid < 0) continue;
                 long[] cur = sumMap.get(r.uid);
-                if (cur == null) {
-                    cur = new long[]{0L, 0L};
-                    sumMap.put(r.uid, cur);
-                }
+                if (cur == null) { cur = new long[]{0L, 0L}; sumMap.put(r.uid, cur); }
                 cur[0] += r.rxBytes;
                 cur[1] += r.txBytes;
                 nameMap.put(r.uid, r.appName);
@@ -490,7 +488,6 @@ public class MonitorService extends Service {
         Collections.sort(list, new Comparator<LastMinApp>() {
             @Override
             public int compare(LastMinApp a, LastMinApp b) {
-                // Active right now goes first, then by 60s total bytes
                 boolean aLive = a.liveSpeed > 0;
                 boolean bLive = b.liveSpeed > 0;
                 if (aLive != bLive) return aLive ? -1 : 1;
@@ -520,7 +517,8 @@ public class MonitorService extends Service {
 
         notifManager.notify(NOTIF_ID, buildNotification(title, body.toString()));
 
-        if (overlayEnabled && overlayView != null) {
+        // Skip text layout mutation while user is dragging the overlay -> silky smooth drag!
+        if (overlayEnabled && overlayView != null && !isOverlayDragging) {
             String txt = "↓ " + FormatUtils.formatSpeed(rx) + "  ↑ " + FormatUtils.formatSpeed(tx);
             if (!activeApps.isEmpty() && activeApps.get(0).totalSpeed >= 512) {
                 txt += "\n" + activeApps.get(0).name;
@@ -538,7 +536,11 @@ public class MonitorService extends Service {
         }
     }
 
-    // --- ZERO-LAG NOTIFICATION POPUP OVERLAY ---
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    // --- COMPACT SIDE-BY-SIDE POPUP OVERLAY (Closes ONLY on X, Fixed Height, Zero Gap!) ---
     private void togglePopupOverlay() {
         if (popupOverlayRoot != null) {
             hidePopupOverlay();
@@ -549,245 +551,272 @@ public class MonitorService extends Service {
 
     private void showPopupOverlay() {
         if (!Settings.canDrawOverlays(this) || popupOverlayRoot != null) return;
+        long t0 = System.currentTimeMillis();
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(30, 24, 30, 22);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xF5111622);
-        bg.setCornerRadius(28f);
-        bg.setStroke(2, 0xFF38BDF8);
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(dp(1), 0xFF38BDF8);
         card.setBackground(bg);
 
-        // Top row: Title + Close X
+        // Header Row: Speed + X close button
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView header = new TextView(this);
-        header.setText("NetSpy — Canlı Özet");
-        header.setTextColor(Color.parseColor("#94A3B8"));
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        header.setTypeface(null, Typeface.BOLD);
-        topRow.addView(header, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView btnX = new TextView(this);
-        btnX.setText("✕");
-        btnX.setTextColor(Color.parseColor("#94A3B8"));
-        btnX.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        btnX.setPadding(16, 4, 8, 4);
-        btnX.setOnClickListener(v -> hidePopupOverlay());
-        topRow.addView(btnX);
-        card.addView(topRow);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
 
         popupTvSpeed = new TextView(this);
         popupTvSpeed.setTextColor(Color.parseColor("#4ADE80"));
-        popupTvSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        popupTvSpeed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         popupTvSpeed.setTypeface(null, Typeface.BOLD);
-        popupTvSpeed.setPadding(0, 4, 0, 2);
-        card.addView(popupTvSpeed);
+        titleCol.addView(popupTvSpeed);
 
-        popupTvNet = new TextView(this);
-        popupTvNet.setTextColor(Color.parseColor("#38BDF8"));
-        popupTvNet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        card.addView(popupTvNet);
+        popupTvMeta = new TextView(this);
+        popupTvMeta.setTextColor(Color.parseColor("#94A3B8"));
+        popupTvMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        titleCol.addView(popupTvMeta);
 
-        popupTvToday = new TextView(this);
-        popupTvToday.setTextColor(Color.parseColor("#E2E8F0"));
-        popupTvToday.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        popupTvToday.setPadding(0, 4, 0, 10);
-        card.addView(popupTvToday);
+        topRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        ScrollView sc = new ScrollView(this);
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
+        TextView btnX = new TextView(this);
+        btnX.setText("✕");
+        btnX.setTextColor(Color.WHITE);
+        btnX.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        btnX.setGravity(Gravity.CENTER);
+        GradientDrawable xBg = new GradientDrawable();
+        xBg.setColor(Color.parseColor("#334155"));
+        xBg.setCornerRadius(dp(16));
+        btnX.setBackground(xBg);
+        btnX.setOnClickListener(v -> {
+            DebugLog.add("POPUP", "Popup X butonuyla kapatildi");
+            hidePopupOverlay();
+        });
+        topRow.addView(btnX, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        card.addView(topRow);
 
-        TextView t1 = new TextView(this);
-        t1.setText("SON 1 DAKİKA & ŞU AN AKTİF (ROOT eBPF)");
-        t1.setTextColor(Color.parseColor("#4ADE80"));
-        t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        t1.setTypeface(null, Typeface.BOLD);
-        t1.setPadding(0, 4, 0, 6);
-        inner.addView(t1);
+        // Divider
+        View hDiv = new View(this);
+        hDiv.setBackgroundColor(Color.parseColor("#243044"));
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.topMargin = dp(8);
+        divLp.bottomMargin = dp(8);
+        card.addView(hDiv, divLp);
 
-        popupLastMinBox = new LinearLayout(this);
-        popupLastMinBox.setOrientation(LinearLayout.VERTICAL);
-        inner.addView(popupLastMinBox);
+        // Side-by-Side 2-Column Body (Fixed balanced height -> never jumps/resizes, zero wasted space!)
+        LinearLayout colsRow = new LinearLayout(this);
+        colsRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView t2 = new TextView(this);
-        t2.setText("BUGÜN EN ÇOK HARCAYANLAR (ORAN & DK ORT.)");
-        t2.setTextColor(Color.parseColor("#94A3B8"));
-        t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        t2.setTypeface(null, Typeface.BOLD);
-        t2.setPadding(0, 14, 0, 6);
-        inner.addView(t2);
+        // Left Column: Son 1 Dakika / Anlık (Root)
+        LinearLayout leftWrap = new LinearLayout(this);
+        leftWrap.setOrientation(LinearLayout.VERTICAL);
+        TextView lblLeft = new TextView(this);
+        lblLeft.setText("ANLIK / SON 1 DK");
+        lblLeft.setTextColor(Color.parseColor("#4ADE80"));
+        lblLeft.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        lblLeft.setTypeface(null, Typeface.BOLD);
+        lblLeft.setPadding(0, 0, 0, dp(4));
+        leftWrap.addView(lblLeft);
 
-        popupTodayAppsBox = new LinearLayout(this);
-        popupTodayAppsBox.setOrientation(LinearLayout.VERTICAL);
-        inner.addView(popupTodayAppsBox);
+        ScrollView leftScroll = new ScrollView(this);
+        leftScroll.setVerticalScrollBarEnabled(false);
+        popupLeftColBox = new LinearLayout(this);
+        popupLeftColBox.setOrientation(LinearLayout.VERTICAL);
+        leftScroll.addView(popupLeftColBox);
+        leftWrap.addView(leftScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
 
-        sc.addView(inner);
-        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.42);
-        card.addView(sc, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH));
+        // Vertical Divider
+        View vDiv = new View(this);
+        vDiv.setBackgroundColor(Color.parseColor("#243044"));
+        LinearLayout.LayoutParams vDivLp = new LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT);
+        vDivLp.leftMargin = dp(8);
+        vDivLp.rightMargin = dp(8);
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setPadding(0, 14, 0, 0);
+        // Right Column: Bugün En Çok Harcayanlar (% + GB, NO /dk!)
+        LinearLayout rightWrap = new LinearLayout(this);
+        rightWrap.setOrientation(LinearLayout.VERTICAL);
+        TextView lblRight = new TextView(this);
+        lblRight.setText("BUGÜN EN ÇOK");
+        lblRight.setTextColor(Color.parseColor("#38BDF8"));
+        lblRight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        lblRight.setTypeface(null, Typeface.BOLD);
+        lblRight.setPadding(0, 0, 0, dp(4));
+        rightWrap.addView(lblRight);
 
-        Button btnFull = makeOverlayBtn("Tam Uygulama", "#2563EB");
-        btnFull.setOnClickListener(v -> {
+        ScrollView rightScroll = new ScrollView(this);
+        rightScroll.setVerticalScrollBarEnabled(false);
+        popupRightColBox = new LinearLayout(this);
+        popupRightColBox.setOrientation(LinearLayout.VERTICAL);
+        rightScroll.addView(popupRightColBox);
+        rightWrap.addView(rightScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+
+        colsRow.addView(leftWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        colsRow.addView(vDiv, vDivLp);
+        colsRow.addView(rightWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        // Compact fixed height (205dp fits ~5-6 apps cleanly without bottom gap or jitter)
+        card.addView(colsRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(205)));
+
+        // Bottom single action button: "Uygulamayı Aç"
+        Button btnOpen = new Button(this);
+        btnOpen.setText("Uygulamayı Aç");
+        btnOpen.setTextColor(Color.WHITE);
+        btnOpen.setAllCaps(false);
+        btnOpen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnOpen.setMinimumHeight(0);
+        btnOpen.setMinHeight(0);
+        btnOpen.setPadding(0, dp(9), 0, dp(9));
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(Color.parseColor("#2563EB"));
+        btnBg.setCornerRadius(dp(12));
+        btnOpen.setBackground(btnBg);
+        btnOpen.setOnClickListener(v -> {
+            DebugLog.add("POPUP", "Uygulamayi Ac tiklandi");
             hidePopupOverlay();
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             startActivity(i);
         });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(10);
+        card.addView(btnOpen, blp);
 
-        Button btnClose = makeOverlayBtn("Kapat", "#334155");
-        btnClose.setOnClickListener(v -> hidePopupOverlay());
-
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.setMargins(0, 0, 10, 0);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        btnRow.addView(btnFull, lp1);
-        btnRow.addView(btnClose, lp2);
-        card.addView(btnRow);
-
-        int widthPx = (int) (getResources().getDisplayMetrics().widthPixels * 0.90);
+        // FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL -> NEVER blocks outside touches and NEVER closes on outside tap!
+        int widthPx = (int) (getResources().getDisplayMetrics().widthPixels * 0.94);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 widthPx,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT
         );
         params.gravity = Gravity.CENTER;
 
-        card.setOnTouchListener((v, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
-                hidePopupOverlay();
-                return true;
-            }
-            return false;
-        });
-
-        popupOverlayRoot = card;
-        windowManager.addView(popupOverlayRoot, params);
-
-        // Instant in-memory render (0ms, zero UI lock!)
-        renderPopupFast();
-        // Async DB/System refresh in background
-        lastTodayBgFetchMs = 0;
-        refreshTodayCacheAsyncIfNeeded();
+        try {
+            popupOverlayRoot = card;
+            windowManager.addView(popupOverlayRoot, params);
+            DebugLog.add("POPUP", "Popup penceresi acildi (" + (System.currentTimeMillis() - t0) + "ms)");
+            renderPopupFast();
+            lastTodayBgFetchMs = 0;
+            refreshTodayCacheAsyncIfNeeded();
+        } catch (Exception e) {
+            popupOverlayRoot = null;
+            DebugLog.err("POPUP", "Popup ekleme hatasi", e);
+        }
     }
 
     private void renderPopupFast() {
         if (popupOverlayRoot == null) return;
         popupTvSpeed.setText("↓ " + FormatUtils.formatSpeed(lastTotalRxSpeed) + "   ↑ " + FormatUtils.formatSpeed(lastTotalTxSpeed));
-        popupTvNet.setText("Aktif Ağ: " + currentNetLabel + (rootActive ? "  •  Root eBPF" : "  •  Root'suz"));
+        popupTvMeta.setText(currentNetLabel + (rootActive ? " • Root" : " • Root'suz")
+                + "  •  Bugün: " + FormatUtils.formatBytes(cachedTodayTotalBytes));
 
-        long minsToday = getElapsedMinutesToday();
-        long avgPerMin = cachedTodayTotalBytes / minsToday;
-        popupTvToday.setText("Bugün Toplam: " + FormatUtils.formatBytes(cachedTodayTotalBytes)
-                + "  (Ort. " + FormatUtils.formatPerMin(avgPerMin) + ")");
-
-        // 1. Last 1 minute & currently active apps (instant from memory)
-        popupLastMinBox.removeAllViews();
+        // LEFT COLUMN: Son 1 Dakika & Aktif
+        popupLeftColBox.removeAllViews();
         if (!rootActive) {
             TextView tv = new TextView(this);
-            tv.setText("Anlık uygulama takibi için Ayarlar'dan Root Modunu aç.");
+            tv.setText("Anlık takip için Ayarlar'dan Root Modunu aç.");
             tv.setTextColor(Color.parseColor("#94A3B8"));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            popupLastMinBox.addView(tv);
+            popupLeftColBox.addView(tv);
         } else {
             List<LastMinApp> lastMin = computeLastMinuteApps();
             if (lastMin.isEmpty()) {
                 TextView tv = new TextView(this);
-                tv.setText("Son 1 dakikada aktif uygulama yok");
+                tv.setText("Son 1 dk aktif yok");
                 tv.setTextColor(Color.parseColor("#64748B"));
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                popupLastMinBox.addView(tv);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                popupLeftColBox.addView(tv);
             } else {
                 int max = Math.min(8, lastMin.size());
                 for (int i = 0; i < max; i++) {
                     LastMinApp a = lastMin.get(i);
-                    LinearLayout row = new LinearLayout(this);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setPadding(0, 5, 0, 5);
+                    LinearLayout item = new LinearLayout(this);
+                    item.setOrientation(LinearLayout.VERTICAL);
+                    item.setPadding(0, dp(3), 0, dp(4));
 
-                    TextView l = new TextView(this);
-                    String nameTxt = a.liveSpeed > 0 ? ("● " + a.name) : a.name;
-                    l.setText(nameTxt);
-                    l.setTextColor(a.liveSpeed > 0 ? Color.parseColor("#4ADE80") : Color.WHITE);
-                    l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                    row.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView tName = new TextView(this);
+                    tName.setText(a.liveSpeed > 0 ? ("● " + a.name) : a.name);
+                    tName.setTextColor(a.liveSpeed > 0 ? Color.parseColor("#4ADE80") : Color.WHITE);
+                    tName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    tName.setSingleLine(true);
+                    tName.setEllipsize(TextUtils.TruncateAt.END);
+                    item.addView(tName);
 
-                    TextView r = new TextView(this);
-                    String rightTxt = FormatUtils.formatBytes(a.total60()) + "/dk";
-                    if (a.liveSpeed > 0) {
-                        rightTxt = FormatUtils.formatSpeed(a.liveSpeed) + "  (" + rightTxt + ")";
-                    }
-                    r.setText(rightTxt);
-                    r.setTextColor(a.liveSpeed > 0 ? Color.parseColor("#4ADE80") : Color.parseColor("#60A5FA"));
-                    r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    row.addView(r);
-                    popupLastMinBox.addView(row);
+                    TextView tVal = new TextView(this);
+                    String valStr = a.liveSpeed > 0
+                            ? (FormatUtils.formatSpeed(a.liveSpeed) + " • " + FormatUtils.formatBytes(a.total60()))
+                            : FormatUtils.formatBytes(a.total60());
+                    tVal.setText(valStr);
+                    tVal.setTextColor(a.liveSpeed > 0 ? Color.parseColor("#86EFAC") : Color.parseColor("#60A5FA"));
+                    tVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                    item.addView(tVal);
+
+                    popupLeftColBox.addView(item);
                 }
             }
         }
 
-        // 2. Today's top apps with proportion bar + per-minute average
-        popupTodayAppsBox.removeAllViews();
+        // RIGHT COLUMN: Bugün En Çok Harcayanlar (% oran + toplam GB/MB, NO /dk!)
+        popupRightColBox.removeAllViews();
         if (cachedTodayApps.isEmpty()) {
             TextView tv = new TextView(this);
-            tv.setText("Bugünkü veriler yükleniyor...");
+            tv.setText("Yükleniyor...");
             tv.setTextColor(Color.parseColor("#64748B"));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            popupTodayAppsBox.addView(tv);
+            popupRightColBox.addView(tv);
         } else {
             long denom = Math.max(1L, cachedTodayTotalBytes);
             long maxAppBytes = Math.max(1L, cachedTodayApps.get(0).total());
-            int max = Math.min(5, cachedTodayApps.size());
+            int max = Math.min(6, cachedTodayApps.size());
             for (int i = 0; i < max; i++) {
                 TrafficDbHelper.AppSummary a = cachedTodayApps.get(i);
                 int pct = (int) Math.min(100, Math.round(a.total() * 100.0 / denom));
-                long appPerMin = a.total() / minsToday;
 
                 LinearLayout item = new LinearLayout(this);
                 item.setOrientation(LinearLayout.VERTICAL);
-                item.setPadding(0, 4, 0, 6);
+                item.setPadding(0, dp(3), 0, dp(5));
 
                 LinearLayout top = new LinearLayout(this);
                 top.setOrientation(LinearLayout.HORIZONTAL);
+
                 TextView l = new TextView(this);
-                l.setText(a.appName + "  (%" + pct + ")");
+                l.setText(a.appName);
                 l.setTextColor(Color.WHITE);
-                l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                l.setSingleLine(true);
+                l.setEllipsize(TextUtils.TruncateAt.END);
                 top.addView(l, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView r = new TextView(this);
-                r.setText(FormatUtils.formatBytes(a.total()) + " • " + FormatUtils.formatPerMin(appPerMin));
+                r.setText("%" + pct + " • " + FormatUtils.formatBytes(a.total()));
                 r.setTextColor(Color.parseColor("#93C5FD"));
-                r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                r.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                r.setPadding(dp(4), 0, 0, 0);
                 top.addView(r);
                 item.addView(top);
 
-                // Proportional bar
+                // Ratio progress bar
                 LinearLayout barBg = new LinearLayout(this);
                 barBg.setBackgroundColor(Color.parseColor("#1E293B"));
-                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 6);
-                blp.topMargin = 4;
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3));
+                blp.topMargin = dp(3);
                 barBg.setLayoutParams(blp);
 
                 View barFill = new View(this);
                 barFill.setBackgroundColor(Color.parseColor("#38BDF8"));
-                float weight = Math.max(0.03f, (float) a.total() / (float) maxAppBytes);
+                float weight = Math.max(0.04f, (float) a.total() / (float) maxAppBytes);
                 barBg.addView(barFill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight));
                 View barEmpty = new View(this);
                 barBg.addView(barEmpty, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, Math.max(0f, 1f - weight)));
 
                 item.addView(barBg);
-                popupTodayAppsBox.addView(item);
+                popupRightColBox.addView(item);
             }
         }
     }
@@ -798,6 +827,7 @@ public class MonitorService extends Service {
         lastTodayBgFetchMs = now;
 
         bgExec.execute(() -> {
+            long t0 = System.currentTimeMillis();
             Calendar cal = Calendar.getInstance();
             cal.set(Calendar.HOUR_OF_DAY, 0);
             cal.set(Calendar.MINUTE, 0);
@@ -814,34 +844,20 @@ public class MonitorService extends Service {
                     UsageStatsHelper.querySystemAppUsage(MonitorService.this, startToday, now, "ALL")
             );
 
+            long dt = System.currentTimeMillis() - t0;
+            if (dt > 250) DebugLog.warn("PERF", "Bugun verisi sorgusu yavas: " + dt + "ms");
+
             cachedTodayTotalBytes = tot;
             cachedTodayApps = merged;
             mainHandler.post(this::renderPopupFast);
         });
     }
 
-    private long getElapsedMinutesToday() {
-        Calendar cal = Calendar.getInstance();
-        long mins = cal.get(Calendar.HOUR_OF_DAY) * 60L + cal.get(Calendar.MINUTE);
-        return Math.max(1L, mins);
-    }
-
-    private Button makeOverlayBtn(String text, String hex) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.parseColor(hex));
-        gd.setCornerRadius(14f);
-        b.setBackground(gd);
-        return b;
-    }
-
     private void hidePopupOverlay() {
         if (popupOverlayRoot != null) {
-            try { windowManager.removeView(popupOverlayRoot); } catch (Exception ignored) {}
+            try { windowManager.removeView(popupOverlayRoot); } catch (Exception e) {
+                DebugLog.err("POPUP", "Popup kaldirma hatasi", e);
+            }
             popupOverlayRoot = null;
         }
     }
@@ -891,7 +907,7 @@ public class MonitorService extends Service {
 
         overlayView = new TextView(this);
         overlayView.setTextColor(Color.WHITE);
-        overlayView.setPadding(18, 10, 18, 10);
+        overlayView.setPadding(dp(8), dp(4), dp(8), dp(4));
         overlayView.setText("↓ 0 B/s  ↑ 0 B/s");
         applyOverlayStyle();
 
@@ -899,12 +915,17 @@ public class MonitorService extends Service {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
         );
         overlayParams.gravity = Gravity.TOP | Gravity.START;
-        overlayParams.x = 40;
-        overlayParams.y = 140;
+        overlayParams.x = dp(16);
+        overlayParams.y = dp(48);
+
+        final int maxX = getResources().getDisplayMetrics().widthPixels;
+        final int maxY = getResources().getDisplayMetrics().heightPixels;
 
         overlayView.setOnTouchListener(new View.OnTouchListener() {
             private int initX, initY;
@@ -913,25 +934,35 @@ public class MonitorService extends Service {
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
+                switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        isOverlayDragging = true;
                         initX = overlayParams.x;
                         initY = overlayParams.y;
                         touchX = event.getRawX();
                         touchY = event.getRawY();
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        overlayParams.x = initX + (int) (event.getRawX() - touchX);
-                        overlayParams.y = initY + (int) (event.getRawY() - touchY);
-                        windowManager.updateViewLayout(overlayView, overlayParams);
+                        int nx = initX + Math.round(event.getRawX() - touchX);
+                        int ny = initY + Math.round(event.getRawY() - touchY);
+                        overlayParams.x = Math.max(0, Math.min(maxX - v.getWidth(), nx));
+                        overlayParams.y = Math.max(0, Math.min(maxY - v.getHeight(), ny));
+                        try {
+                            windowManager.updateViewLayout(overlayView, overlayParams);
+                        } catch (Exception e) {
+                            DebugLog.err("OVERLAY", "Surukleme guncelleme hatasi", e);
+                        }
                         return true;
                     case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        isOverlayDragging = false;
                         float dx = Math.abs(event.getRawX() - touchX);
                         float dy = Math.abs(event.getRawY() - touchY);
-                        if (dx < 15 && dy < 15) {
+                        if (dx < dp(8) && dy < dp(8)) {
                             long now = System.currentTimeMillis();
                             if (now - lastTapTime <= 350) {
                                 lastTapTime = 0;
+                                DebugLog.add("OVERLAY", "Cift tiklama -> MainActivity aciliyor");
                                 Intent open = new Intent(MonitorService.this, MainActivity.class);
                                 open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                                 startActivity(open);
@@ -945,8 +976,13 @@ public class MonitorService extends Service {
             }
         });
 
-        windowManager.addView(overlayView, overlayParams);
-        overlayEnabled = true;
+        try {
+            windowManager.addView(overlayView, overlayParams);
+            overlayEnabled = true;
+        } catch (Exception e) {
+            overlayView = null;
+            DebugLog.err("OVERLAY", "Ekran ustu gosterge ekleme hatasi", e);
+        }
     }
 
     private void applyOverlayStyle() {
@@ -957,12 +993,13 @@ public class MonitorService extends Service {
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.argb(alpha, 15, 20, 30));
-        bg.setCornerRadius(20f);
-        bg.setStroke(2, 0x8838BDF8);
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), 0x8838BDF8);
         overlayView.setBackground(bg);
     }
 
     private void hideOverlay() {
+        isOverlayDragging = false;
         if (overlayView != null) {
             try { windowManager.removeView(overlayView); } catch (Exception ignored) {}
             overlayView = null;
