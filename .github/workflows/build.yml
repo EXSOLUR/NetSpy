@@ -18,7 +18,7 @@ jobs:
 
       - name: Extract Latest Project ZIP
         run: |
-          LATEST_ZIP=$(ls -v NetSpy_*.zip 2>/dev/null | tail -n 1)
+          LATEST_ZIP=$(python3 -c 'import glob, re; files = glob.glob("NetSpy_*.zip"); key = lambda f: tuple(int(x) for x in re.search(r"v(\d+(?:\.\d+)*)", f).group(1).split(".")) if re.search(r"v(\d+(?:\.\d+)*)", f) else (); print(max(files, key=key) if files else "")')
           if [ -n "$LATEST_ZIP" ]; then
             echo "Acilan ZIP: $LATEST_ZIP"
             rm -rf app/src
